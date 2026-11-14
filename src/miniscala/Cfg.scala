@@ -7,7 +7,6 @@ import miniscala.Ir.*
   * representation (see Ir.scala).
   */
 object Cfg {
-
   /**
     * A node in a control-flow graph: one point in the execution of a function, at one of its
     * instructions. Two nodes are the same only if they are the same object, never because they

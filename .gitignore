@@ -3,3 +3,6 @@
 .scala-build/
 .bsp/
 target/
+out/
+*.dot
+.idea/
