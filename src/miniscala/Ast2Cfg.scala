@@ -17,7 +17,7 @@ object Ast2Cfg {
    * The control-flow graph of one function. The nodes are listed in the order of the statements.
    * The successors of a node are given by succ, and its predecessors by pred.
    */
-  case class Graph(ast: Exp, nodes: List[Node],
+  case class Graph(program: Exp, nodes: List[Node],
                    succ: Map[Node, Set[Node]], pred: Map[Node, Set[Node]]) {
 
     /**

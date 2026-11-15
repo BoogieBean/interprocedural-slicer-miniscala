@@ -11,14 +11,15 @@ object Options {
       |
       |Options:
       |
-      |  (none)    only parse the program
-      |  -unparse  parse and unparse the program
-      |  -run      parse and run the program
-      |  -types    parse and type-check the program
-      |  -trace    trace when running
-      |  -ir       translate to intermediate representation and print it
-      |  -cfg      output control-flow graphs in Graphviz dot format
-      |  -pdg      output the main program dependence graph in Graphviz dot format
+      |  (none)     only parse the program
+      |  -unparse   parse and unparse the program
+      |  -run       parse and run the program
+      |  -types     parse and type-check the program
+      |  -trace     trace when running
+      |  -ir        translate to intermediate representation and print it
+      |  -cfg       output control-flow graphs in Graphviz dot format
+      |  -pdg       output the main program dependence graph in Graphviz dot format
+      |  -pdgSlice output the result of the backwards traversal
     """.stripMargin
 
   var unparse = false
@@ -34,6 +35,8 @@ object Options {
   var cfg = false
 
   var pdg = false
+
+  var pdgSlice = false
 
   var file: Option[String] = None
 
@@ -51,6 +54,7 @@ object Options {
           case "-ir" => ir = true
           case "-cfg" => cfg = true
           case "-pdg" => pdg = true
+          case "-pdgSlice" => pdgSlice = true
           case _ =>
             throw OptionsError(s"Error: option not recognized: $arg")
         }

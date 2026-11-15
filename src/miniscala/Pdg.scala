@@ -1,6 +1,6 @@
 package miniscala
 
-import miniscala.Ast.Id
+import miniscala.Ast.{Exp, Id}
 import miniscala.Ast2Cfg.{Graph, Node}
 import miniscala.Vars.{declaredVars, freeVars}
 
@@ -24,7 +24,9 @@ object Pdg {
    */
   class DataflowEdge(val from: Node, val to: Node) extends Edge
 
-  class Pdg(val nodes: List[Node], val edges: List[Edge], succ: Map[Node, Set[Edge]], pred: Map[Node, Set[Edge]]) {
+  class DeclarationEdge(val from: Node, val to: Node) extends Edge
+
+  class Pdg(val nodes: List[Node], val edges: List[Edge], val succ: Map[Node, Set[Edge]], val pred: Map[Node, Set[Edge]], val program: Exp) {
     /**
      * Where execution begins. It can have predecessors, since a loop jumps back to it.
      */
@@ -62,6 +64,18 @@ object Pdg {
       case _ => Set.empty[Id]
     }
 
+  def declarationTo(u: Node, nodes: List[Node]): Set[Node] =
+    u.astNode match {
+      case Ast.VarDecl(id, _, _) =>
+        nodes.filter(
+          node => node.astNode match {
+            case Ast.AssignmentExp(expId, _) => expId == id
+            case _ => false
+          }
+        ).toSet
+      case _ => Set.empty[Node]
+    }
+
   /**
    * Given a starting node u and the variables it defines,
    * find the set of all nodes in the cfg that are dataflow dependent on u.
@@ -72,6 +86,7 @@ object Pdg {
    * @param visited keep track of already visited nodes in the CFG
    * @return set of all nodes that are dataflow dependent on u
    */
+
   def dataflowTo(u: Node,
                  defs: Set[Id],
                  succ: Map[Node, Set[Node]],
@@ -112,16 +127,49 @@ object Pdg {
     var succ = Map.empty[Node, Set[Edge]]
     var pred = Map.empty[Node, Set[Edge]]
     var edges = List.empty[Edge]
+
+    def addEdge(edge: Edge): Unit = {
+      edges = edge :: edges
+      succ = succ.updated(edge.from, succ.getOrElse(edge.from, Set.empty[Edge]) + edge)
+      pred = pred.updated(edge.to, pred.getOrElse(edge.to, Set.empty[Edge]) + edge)
+    }
+
     nodes.foreach(n => {
+      // Declarations edges
+      val assignments = declarationTo(n, nodes)
+      assignments.foreach(assignment =>
+        val declarationEdge = DeclarationEdge(n, assignment)
+        addEdge(declarationEdge)
+      )
+
       val dependent = dataflowTo(n, defines(n), cfg.succ, Set.empty[Node])
       dependent.foreach(u => {
-        val edge = DataflowEdge(n, u)
-        edges = edge :: edges
-        succ = succ.updated(n, succ.getOrElse(n, Set.empty[Edge]) + edge)
-        pred = pred.updated(u, pred.getOrElse(u, Set.empty[Edge]) + edge)
+        val dataFlowEdge = DataflowEdge(n, u)
+        addEdge(dataFlowEdge)
       })
     })
 
-    Pdg(nodes, edges, succ, pred)
+    Pdg(nodes, edges, succ, pred, cfg.program)
+  }
+
+  def backwardSlice(pdg: Pdg, criterion: Node): Set[Node] = {
+    var visited = Set.empty[Node]
+    var pending = scala.collection.mutable.Queue.empty[Node]
+
+    pending.enqueue(criterion)
+
+    while (pending.nonEmpty) {
+      val currNode = pending.dequeue()
+
+      if (! visited.contains(currNode)) {
+        visited = visited + currNode
+
+        for (edge <- pdg.pred.getOrElse(currNode, Set.empty[Edge])) {
+          pending.enqueue(edge.from)
+        }
+      }
+    }
+
+    visited
   }
 }

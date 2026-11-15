@@ -55,6 +55,19 @@ object Main {
           println(s"Program dependence graph written to $outfile")
         }
 
+        if (Options.pdgSlice) {
+          val cfg = Ast2Cfg(program)
+          val pdg = Pdg.construct(cfg)
+          val slice = Pdg.backwardSlice(pdg, pdg.exit)
+
+          // val slicedProgram = SourceSlice.toProgram(cfg, pdg, slice)
+          // println(Unparser.unparse(slicedProgram))
+
+           pdg.nodes.filter(slice.contains).foreach { node =>
+            println(s"${node.astNode.pos}  ${node.astNode}")
+          }
+        }
+
     } catch { // report all errors to the console
       case e: Options.OptionsError =>
         println(e.getMessage)
