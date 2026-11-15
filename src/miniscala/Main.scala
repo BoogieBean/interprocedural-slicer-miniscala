@@ -36,15 +36,23 @@ object Main {
         }
 
         // translate to the intermediate representation and build control-flow graphs, if enabled
-        if (Options.ir || Options.cfg) {
+        if (Options.ir) {
           val ir = Ir.translate(program)
-          if (Options.ir)
-            print(Ir.format(ir))
-          if (Options.cfg) {
-            val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".cfg.dot"
-            Cfg2Dot.convert(Cfg(ir), outfile)
-            println(s"Control-flow graphs written to $outfile")
-          }
+          print(Ir.format(ir))
+        }
+
+        if (Options.cfg) {
+          val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".cfg.dot"
+          AstCfg2Dot.convert(Ast2Cfg(program), outfile)
+          println(s"Control-flow graphs written to $outfile")
+        }
+
+        if (Options.pdg) {
+          val cfg = Ast2Cfg(program)
+          val pdg = Pdg.construct(cfg)
+          val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".pdg.dot"
+          Pdg2Dot.convert(pdg, outfile)
+          println(s"Program dependence graph written to $outfile")
         }
 
     } catch { // report all errors to the console

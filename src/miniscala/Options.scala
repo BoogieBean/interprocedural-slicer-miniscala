@@ -18,6 +18,7 @@ object Options {
       |  -trace    trace when running
       |  -ir       translate to intermediate representation and print it
       |  -cfg      output control-flow graphs in Graphviz dot format
+      |  -pdg      output the main program dependence graph in Graphviz dot format
     """.stripMargin
 
   var unparse = false
@@ -31,6 +32,8 @@ object Options {
   var ir = false
 
   var cfg = false
+
+  var pdg = false
 
   var file: Option[String] = None
 
@@ -47,6 +50,7 @@ object Options {
           case "-trace" => trace = true
           case "-ir" => ir = true
           case "-cfg" => cfg = true
+          case "-pdg" => pdg = true
           case _ =>
             throw OptionsError(s"Error: option not recognized: $arg")
         }
