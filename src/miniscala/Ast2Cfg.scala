@@ -20,7 +20,7 @@ object Ast2Cfg {
   case class Branch(
                      condition: Exp,
                      thenSteps: List[Step],
-                     elseSteps: List[Step]
+                     elseSteps: Option[List[Step]]
                    ) extends Step
 
   /**
@@ -97,7 +97,12 @@ object Ast2Cfg {
       case Branch(condition, thenSteps, elseSteps) =>
         val conditionWrites = writesAst(condition)
         val thenWrites = thenSteps.flatMap(s => writes(s)).toSet
-        val elseWrites = elseSteps.flatMap(s => writes(s)).toSet
+        
+        
+        val elseWrites = elseSteps match {
+          case None => Set.empty[Ast.Id]
+          case Some(v) => v.flatMap(s => writes(s)).toSet
+        }
 
         conditionWrites ++ thenWrites ++ elseWrites
     }
@@ -186,7 +191,18 @@ object Ast2Cfg {
         val branch = Branch(
           condval.get,
           thenbefore ++ List(Simple(thenval.get)),
-          elsebefore ++ List(Simple(elseval.get))
+          Some(elsebefore ++ List(Simple(elseval.get)))
+        )
+
+        (condbefore ++ List(branch), None)
+      case Ast.WhileExp(cond, body) =>
+        val (condbefore, condval) = expression(cond, env)
+        val (bodybefore, bodyval) = expression(body, env)
+
+        val branch = Branch(
+          condval.get,
+          bodybefore ++ List(Simple(bodyval.get)),
+          None
         )
 
         (condbefore ++ List(branch), None)
@@ -263,20 +279,27 @@ object Ast2Cfg {
               current
 
             case Branch(condition, thenSteps, elseSteps) =>
-              val test = newNode(condition)
+              val cond = newNode(condition)
 
               // Both branches finish at the same continuation.
               val thenEntry = build(thenSteps, continuation)
-              val elseEntry = build(elseSteps, continuation)
-
-              addEdge(test, thenEntry)
-              addEdge(test, elseEntry)
-
+              addEdge(cond, thenEntry)
+              
+              val elseEntry = elseSteps match {
+                case Some(v) => 
+                  val elseBranch = build(v, continuation)
+                  addEdge(cond, elseBranch)
+                  elseBranch
+                case None => 
+                  addEdge(cond, continuation)
+                  continuation
+              }
+              
               // succ is a Set, so keep the branch labels separately.
               branchTargets =
-                branchTargets.updated(test, (thenEntry, elseEntry))
+                branchTargets.updated(cond, (thenEntry, elseEntry))
 
-              test
+              cond
           }
       }
 
