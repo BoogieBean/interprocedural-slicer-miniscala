@@ -132,48 +132,60 @@ object Pdg {
   }
 
   /**
-   * Computes the PD(u) set -- the set of all nodes that post-dominate the node u. This is done using the definition:
-   * PD(u) = {u} ∪ (intersection of PD(v) for every successor v)
-   * @param u
-   * @param succ
-   * @return Set of all nodes that post-dominate the node u.
+   * Computes every postdominator set by iteration until no set changes (fixpoint computation).
+   * PD(u) = {u} ∪ (intersection of PD(v) for every successor v).
+   * Assumes a single exit reachable from every node in the CFG.
+   * @return A map from each node u to PD(u), including u itself.
    */
-  def postdominate(
-                    u: Node,
-                    succ: Map[Node, Set[Node]]
-                  ): Set[Node] = {
-    val successorSets =
-      succ.getOrElse(u, Set.empty[Node]).toList.map { v =>
-        postdominate(v, succ)
-      }
+  def postdominate(nodes: List[Node],
+                   exit: Node,
+                   succ: Map[Node, Set[Node]]): Map[Node, Set[Node]] = {
+    val allNodes = nodes.toSet
+    var pd = nodes.map { n =>
+      n -> (if (n eq exit) Set(exit) else allNodes)
+    }.toMap
+    var changed = true
 
-    val common = successorSets match {
-      case Nil => Set.empty[Node]
-      case first :: rest =>
-        rest.foldLeft(first)((acc, set) => acc intersect set)
+    while (changed) {
+      // Read the previous map throughout this pass, then replace it as a whole.
+      val updated = nodes.map { u =>
+        val next = if (u eq exit) {
+          Set(exit)
+        } else { // if we are not at the exit node, update the PD map
+          val successorSets = succ.getOrElse(u, Set.empty[Node]).toList.map(v => pd(v)) // PD(v) for every successor v
+          val common = successorSets match { // (intersection of PD(v) for every successor v)
+            case Nil => Set.empty[Node]
+            case first :: rest =>
+              rest.foldLeft(first)((acc, set) => acc intersect set)
+          }
+          common + u
+        }
+        u -> next // update PD(u)
+      }.toMap
+
+      // Check if anything changed
+      changed = updated != pd
+      pd = updated
     }
 
-    common + u
+    pd
   }
 
   /**
-   * 
-   * @param p
-   * @param succ
-   * @param visited
-   * @return
+   * Finds nodes control dependent on p using the precomputed postdominator map.
    */
   def controlflowTo(p: Node,
                     succ: Map[Node, Set[Node]],
-                    visited: Set[Node] = Set.empty[Node]): Set[Node] = {
+                    pd: Map[Node, Set[Node]]): Set[Node] = {
     var c: Set[Node] = Set.empty[Node]
-    val pdP = postdominate(p, succ) //PD(p)
+    val pdP = pd(p)
 
-    for (s <- succ(p)) {
-      val pdS = postdominate(s, succ) // PD(s)
+    for (s <- succ.getOrElse(p, Set.empty[Node])) {
+      val pdS = pd(s)
 
       for (q <- pdS) {
-        if (!pdP.contains(q))
+        // Exclude strict postdominators; a loop can control its own re-execution.
+        if ((q eq p) || !pdP.contains(q))
           c = c + q
       }
     }
@@ -188,6 +200,7 @@ object Pdg {
    */
   def apply(cfg: Graph): Pdg = {
     val nodes = cfg.nodes
+    val pd = postdominate(nodes, cfg.exit, cfg.succ)
     var succ = Map.empty[Node, Set[Edge]]
     var pred = Map.empty[Node, Set[Edge]]
     var edges = List.empty[Edge]
@@ -214,7 +227,7 @@ object Pdg {
       })
 
       // Controlflow edges
-      val controlDependent = controlflowTo(n, cfg.succ)
+      val controlDependent = controlflowTo(n, cfg.succ, pd)
       controlDependent.foreach(u => {
         val controlFlowEdge = ControlflowEdge(n, u)
         addEdge(controlFlowEdge)

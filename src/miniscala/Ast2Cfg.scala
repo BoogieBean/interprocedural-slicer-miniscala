@@ -17,11 +17,10 @@ object Ast2Cfg {
 
   case class Simple(node: DeclOrExp) extends Step
 
-  case class Branch(
-                     condition: Exp,
-                     thenSteps: List[Step],
-                     elseSteps: Option[List[Step]]
-                   ) extends Step
+  case class Branch(condition: Exp,
+                    thenSteps: List[Step],
+                    elseSteps: Option[List[Step]],
+                    doBranch: Boolean) extends Step
 
   /**
    * The control-flow graph of one function. The nodes are listed in the order of the statements.
@@ -94,11 +93,11 @@ object Ast2Cfg {
       case Simple(node) =>
         writesAst(node)
 
-      case Branch(condition, thenSteps, elseSteps) =>
+      case Branch(condition, thenSteps, elseSteps, _) =>
         val conditionWrites = writesAst(condition)
         val thenWrites = thenSteps.flatMap(s => writes(s)).toSet
-        
-        
+
+
         val elseWrites = elseSteps match {
           case None => Set.empty[Ast.Id]
           case Some(v) => v.flatMap(s => writes(s)).toSet
@@ -191,7 +190,8 @@ object Ast2Cfg {
         val branch = Branch(
           condval.get,
           thenbefore ++ List(Simple(thenval.get)),
-          Some(elsebefore ++ List(Simple(elseval.get)))
+          Some(elsebefore ++ List(Simple(elseval.get))),
+          doBranch=false
         )
 
         (condbefore ++ List(branch), None)
@@ -202,10 +202,24 @@ object Ast2Cfg {
         val branch = Branch(
           condval.get,
           bodybefore ++ List(Simple(bodyval.get)),
-          None
+          None,
+          doBranch=false
         )
 
         (condbefore ++ List(branch), None)
+
+      case Ast.DoWhileExp(body, cond) =>
+        val (bodybefore, bodyval) = expression(body, env)
+        val (condbefore, condval) = expression(cond, env)
+
+        val branch = Branch(
+          condval.get,
+          bodybefore ++ List(Simple(bodyval.get)),
+          None,
+          doBranch=true
+        )
+
+        (branch :: condbefore, None)
       case _ => throw MiniScalaError(s"Unsupported feature: $exp", exp.pos)
     }
 
@@ -278,28 +292,30 @@ object Ast2Cfg {
               addEdge(current, continuation)
               current
 
-            case Branch(condition, thenSteps, elseSteps) =>
+            case Branch(condition, thenSteps, elseSteps, doBranch) =>
               val cond = newNode(condition)
 
-              // Both branches finish at the same continuation.
-              val thenEntry = build(thenSteps, continuation)
+              // Loop bodies return to the condition; if branches continue after the if.
+              val thenNext = if (elseSteps.isEmpty) cond else continuation
+              val thenEntry = build(thenSteps, thenNext)
+
               addEdge(cond, thenEntry)
-              
+
               val elseEntry = elseSteps match {
-                case Some(v) => 
+                case Some(v) =>
                   val elseBranch = build(v, continuation)
                   addEdge(cond, elseBranch)
                   elseBranch
-                case None => 
+                case None =>
                   addEdge(cond, continuation)
                   continuation
               }
-              
+
               // succ is a Set, so keep the branch labels separately.
               branchTargets =
                 branchTargets.updated(cond, (thenEntry, elseEntry))
 
-              cond
+              if (doBranch) thenEntry else cond
           }
       }
 
