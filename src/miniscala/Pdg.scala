@@ -24,6 +24,20 @@ object Pdg {
    */
   class DataflowEdge(val from: Node, val to: Node) extends Edge
 
+  /**
+   * An edge representing a controlflow dependence from the 'from' node to the 'to' node
+   *
+   * @param from from node
+   * @param to   to node
+   */
+  class ControlflowEdge(val from: Node, val to: Node) extends Edge
+
+  /**
+   * An edge representing a declaration dependence from the 'from' node to the 'to' node
+   *
+   * @param from from node
+   * @param to   to node
+   */
   class DeclarationEdge(val from: Node, val to: Node) extends Edge
 
   class Pdg(val nodes: List[Node], val edges: List[Edge], val succ: Map[Node, Set[Edge]], val pred: Map[Node, Set[Edge]], val program: Exp) {
@@ -118,11 +132,61 @@ object Pdg {
   }
 
   /**
+   * Computes the PD(u) set -- the set of all nodes that post-dominate the node u. This is done using the definition:
+   * PD(u) = {u} ∪ (intersection of PD(v) for every successor v)
+   * @param u
+   * @param succ
+   * @return Set of all nodes that post-dominate the node u.
+   */
+  def postdominate(
+                    u: Node,
+                    succ: Map[Node, Set[Node]]
+                  ): Set[Node] = {
+    val successorSets =
+      succ.getOrElse(u, Set.empty[Node]).toList.map { v =>
+        postdominate(v, succ)
+      }
+
+    val common = successorSets match {
+      case Nil => Set.empty[Node]
+      case first :: rest =>
+        rest.foldLeft(first)((acc, set) => acc intersect set)
+    }
+
+    common + u
+  }
+
+  /**
+   * 
+   * @param p
+   * @param succ
+   * @param visited
+   * @return
+   */
+  def controlflowTo(p: Node,
+                    succ: Map[Node, Set[Node]],
+                    visited: Set[Node] = Set.empty[Node]): Set[Node] = {
+    var c: Set[Node] = Set.empty[Node]
+    val pdP = postdominate(p, succ) //PD(p)
+
+    for (s <- succ(p)) {
+      val pdS = postdominate(s, succ) // PD(s)
+
+      for (q <- pdS) {
+        if (!pdP.contains(q))
+          c = c + q
+      }
+    }
+
+    c
+  }
+
+  /**
    * Construct the PDG of a MiniScala program from its CFG.
    * @param cfg a single Graph for the main program
    * @return the PDG graph
    */
-  def construct(cfg: Graph): Pdg = {
+  def apply(cfg: Graph): Pdg = {
     val nodes = cfg.nodes
     var succ = Map.empty[Node, Set[Edge]]
     var pred = Map.empty[Node, Set[Edge]]
@@ -142,14 +206,22 @@ object Pdg {
         addEdge(declarationEdge)
       )
 
-      val dependent = dataflowTo(n, defines(n), cfg.succ, Set.empty[Node])
-      dependent.foreach(u => {
+      // Dataflow edges
+      val dataDependent = dataflowTo(n, defines(n), cfg.succ, Set.empty[Node])
+      dataDependent.foreach(u => {
         val dataFlowEdge = DataflowEdge(n, u)
         addEdge(dataFlowEdge)
       })
+
+      // Controlflow edges
+      val controlDependent = controlflowTo(n, cfg.succ)
+      controlDependent.foreach(u => {
+        val controlFlowEdge = ControlflowEdge(n, u)
+        addEdge(controlFlowEdge)
+      })
     })
 
-    Pdg(nodes, edges, succ, pred, cfg.program)
+    new Pdg(nodes, edges, succ, pred, cfg.program)
   }
 
   def backwardSlice(pdg: Pdg, criterion: Node): Set[Node] = {

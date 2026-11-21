@@ -19,16 +19,36 @@ object Pdg2Dot {
     val pw = PrintWriter(File(filename))
     try {
       pw.println("digraph PDG {")
+      // A graph label stays in the top-left corner without adding CFG nodes.
+      pw.println(""" graph [labelloc=t,labeljust=l,fontname="monospace",fontsize=11,label=<
+        |  <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" BGCOLOR="white">
+        |    <TR><TD COLSPAN="3" ALIGN="LEFT"><B>Edge types</B></TD></TR>
+        |    <TR>
+        |      <TD ALIGN="LEFT">Data</TD>
+        |      <TD><FONT COLOR="blue">&#9472;&#9472;&#9472;&#9472;&#9654;</FONT></TD>
+        |    </TR>
+        |    <TR>
+        |      <TD ALIGN="LEFT">Control</TD>
+        |      <TD><FONT COLOR="red">&#9476;&#9476;&#9476;&#9476;&#9654;</FONT></TD>
+        |    </TR>
+        |    <TR>
+        |      <TD ALIGN="LEFT">Declaration</TD>
+        |      <TD><FONT COLOR="gray">&#183; &#183; &#183; &#183; &#9654;</FONT></TD>
+        |    </TR>
+        |  </TABLE>
+        |>];""".stripMargin)
       pw.println(" node [shape=box,style=rounded,fontname=\"monospace\"];")
       for (n <- pdg.nodes) {
-        val text = n.index.toString + ": " + Unparser.unparse(n.astNode)
+        val text = Unparser.unparse(n.astNode) //n.index.toString + ": " + Unparser.unparse(n.astNode)
         val pos = n.astNode.pos
         val tooltip = s"statement ${n.index} (line ${pos.line}, column ${pos.column})"
         pw.println(s""" ${ids.get(n)} [label="${label(text)}",tooltip="${label(tooltip)}"];""")
       }
       for (edge <- pdg.edges) {
         val style = edge match {
-          case _: DataflowEdge => " [label=\"data\",color=blue]"
+          case _: DataflowEdge => " [color=blue]" //" [label=\"d\",color=blue]"
+          case _: ControlflowEdge => " [color=red,style=dashed]" //" [label=\"c\",color=red,style=dashed]"
+          case _: DeclarationEdge => " [color=gray,style=dotted]" //" [label=\"decl\",color=gray,style=dotted]"
         }
         pw.println(s" ${ids.get(edge.from)} -> ${ids.get(edge.to)}$style;")
       }
