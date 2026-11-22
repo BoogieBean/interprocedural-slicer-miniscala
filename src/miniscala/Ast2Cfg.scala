@@ -1,6 +1,7 @@
 package miniscala
 
 import miniscala.Ast.{AstNode, Decl, DeclOrExp, Exp}
+import miniscala.Ast2Cfg.CallNode
 
 object Ast2Cfg {
   sealed abstract class Node {
@@ -13,6 +14,41 @@ object Ast2Cfg {
     override def toString: String = s"statement $index"
   }
 
+  // The local edge to `after` summarizes execution of the callee.
+  // The function identity refers to its separate graph in Cfgs.functions.
+  class CallNode(val function: FunctionId,
+                 val arguments: List[Exp],
+                 val result: Ast.VarExp,
+                 val index: Int) extends Node {
+    val astNode: Ast.CallExp = {
+      val callee = Ast.VarExp(function.name).setPos(result.pos)
+      Ast.CallExp(callee, arguments).setPos(result.pos)
+    }
+
+    val after: AfterCallNode = new AfterCallNode(this)
+    
+    override def toString: String = s"call $index"
+
+  }
+
+  class AfterCallNode(val call: CallNode) extends Node {
+
+    // The call expression supplies source metadata; this node binds its result.
+    def astNode: Ast.CallExp = call.astNode
+
+    def result: Ast.VarExp = call.result
+
+    def index: Int = call.index + 1
+
+    override def toString: String = s"after call $index"
+  }
+
+  class ReturnNode(val value: Exp, val origin: AstNode, val index: Int) extends Node {
+    def astNode: Exp = value
+
+    override def toString: String = s"return $index"
+  }
+
   sealed trait Step
 
   case class Simple(node: DeclOrExp) extends Step
@@ -21,6 +57,41 @@ object Ast2Cfg {
                     thenSteps: List[Step],
                     elseSteps: Option[List[Step]],
                     doBranch: Boolean) extends Step
+
+  case class Call(
+                   function: FunctionId,
+                   arguments: List[Exp],
+                   result: Exp
+                 ) extends Step
+
+  case class Return(
+                     value: Exp,
+                     origin: AstNode
+                   ) extends Step
+
+  case class NormalizedProgram(
+                                mainSteps: List[Step],
+                                functions: List[FunctionBody]
+                              )
+
+  class FunctionId(val name: Ast.Id)
+
+  class FunctionBody(
+                      val id: FunctionId,
+                      val parameters: List[Ast.Id],
+                      val steps: List[Step],
+                      val origin: Ast.DefDecl
+                    )
+
+
+
+
+
+
+
+
+
+
 
   /**
    * The control-flow graph of one function. The nodes are listed in the order of the statements.
@@ -35,6 +106,14 @@ object Ast2Cfg {
                     exit: Node,
                     branchTargets: Map[Node, (Node, Node)] // true target, false target
                   )
+  case class Cfgs(
+                 main: Graph,
+                 functions: Map[FunctionId, Graph],
+                 callEdges: Set[(Node, Node)],
+                 afterCallEdges: Set[(Node, Node)],
+                 )
+
+
 
   /**
    * Flattens the program into statements in evaluation order.
@@ -42,8 +121,11 @@ object Ast2Cfg {
    * The result is a CFG statement sequence, not a parser-valid block: vals and
    * vars may be interleaved. Names are made unique when scopes would collide.
    */
-  def statementList(program: DeclOrExp): List[Step] = {
+  def normalize(program: Exp): NormalizedProgram = {
     type Env = Map[Ast.Id, Ast.Id]
+    type FunEnv = Map[Ast.Id, FunctionId]
+    val functionBodies =
+      scala.collection.mutable.ListBuffer.empty[FunctionBody]
 
     /*
     ValDecl("x", None, VarExp("y"))
@@ -61,10 +143,7 @@ object Ast2Cfg {
     }
 
     val reserved = identifiers(program)
-    var used = program match {
-      case e: Exp => Vars.freeVars(e)
-      case d: Ast.Decl => Vars.freeVars(d)
-    }
+    var used = Vars.freeVars(program)
 
     var nextName = 0
 
@@ -78,14 +157,14 @@ object Ast2Cfg {
       name
     }
 
-    def declare(name: String): String = { // for making unique variable names if a 
+    def declare(name: String): String = { // for making unique variable names if a
       if (used.contains(name)) fresh(name)
       else {
         used += name; name
       }
     }
 
-    // Used when making new ast nodes for temporary operations 
+    // Used when making new ast nodes for temporary operations
     def at[T <: AstNode](node: T, original: AstNode): T =
       node.setPos(original.pos)
 
@@ -104,6 +183,15 @@ object Ast2Cfg {
         }
 
         conditionWrites ++ thenWrites ++ elseWrites
+
+      case Return(value, _) =>
+        writesAst(value)
+
+      case Call(_, args, result) =>
+        val argsWrites = args.foldLeft(Set.empty[Ast.Id])((acc, arg) => acc ++ writesAst(arg))
+        val resultWrites = writesAst(result)
+
+        argsWrites ++ resultWrites
     }
 
     // Variables assigned while evaluating this AST expression.
@@ -119,30 +207,31 @@ object Ast2Cfg {
     }
 
     // Return statements to execute first, followed by the remaining value expression.
-    def expression(exp: Exp, env: Env): (List[Step], Option[Exp]) = exp match {
+    def expression(exp: Exp, env: Env, funEnv: FunEnv): (List[Step], Option[Exp]) = exp match {
       case literal: Ast.Literal => (Nil, Some(literal))
       case Ast.VarExp(x) =>
         val value = at(Ast.VarExp(env.getOrElse(x, x)), exp)
         (Nil, Some(value))
       case Ast.TupleExp(Nil) => (Nil, Some(exp)) // Unit, also the result of an empty block.
       case Ast.UnOpExp(op, arg) =>
-        val (before, argVal) = expression(arg, env)
+        val (before, argVal) = expression(arg, env, funEnv)
         val value = at(Ast.UnOpExp(op, argVal.get), exp)
         (before, Some(value))
       case Ast.AssignmentExp(x, rhs) =>
-        val (before, rhsVal) = expression(rhs, env)
+        val (before, rhsVal) = expression(rhs, env, funEnv)
         val value = at(Ast.AssignmentExp(env.getOrElse(x, x), rhsVal.get), exp)
         (before, Some(value))
       case Ast.BinOpExp(left, op, right) =>
-        val (leftBefore, leftValue) = expression(left, env)
-        val (rightBefore, rightValue) = expression(right, env)
+        val (leftBefore, leftValue) = expression(left, env, funEnv)
+        val (rightBefore, rightValue) = expression(right, env, funEnv)
 
         val shortCircuit = op.isInstanceOf[Ast.AndAndBinOp] || op.isInstanceOf[Ast.OrOrBinOp]
         if (shortCircuit && rightBefore.nonEmpty)
           throw MiniScalaError(s"Unsupported feature: $exp", exp.pos) // Hoisting the right operand would execute it unconditionally.
 
         val canDelayLeft = leftValue match {
-          case _: Some[Ast.Literal] => true
+          case Some(_: Ast.Literal) => true
+          // case _: Some[Ast.Literal] => true
           case Some(Ast.VarExp(x)) => !rightBefore.exists(s => writes(s).contains(x))
           case _ => false
         }
@@ -158,17 +247,62 @@ object Ast2Cfg {
           (leftBefore ++ rightBefore, Some(value))
         }
       case Ast.BlockExp(vals, vars, defs, classes, exps) =>
-        if (defs.nonEmpty || classes.nonEmpty)
+        if (classes.nonEmpty)
           throw MiniScalaError(s"Unsupported feature: $exp", exp.pos)
+
         var localEnv = env
+        var localFunEnv = funEnv
         val before = List.newBuilder[Step]
         for (decl <- vals ++ vars) {
-          val (statements, updatedEnv) = declaration(decl, localEnv)
+          val (statements, updatedEnv) = declaration(decl, localEnv, localFunEnv)
           before ++= statements
           localEnv = updatedEnv
+          localFunEnv = localFunEnv -- Vars.declaredVars(decl)
         }
+
+        // Register every sibling function before processing any body.
+        val registeredFuns = defs.map { d =>
+          d -> new FunctionId(d.fun)
+        }
+
+        localFunEnv =
+          funEnv ++ registeredFuns.map { case (d, id) =>
+            d.fun -> id
+          }
+
+        // Normalize bodies separately from the enclosing block's steps.
+        for ((d, id) <- registeredFuns) {
+          var bodyEnv = localEnv
+
+          // Map parameters to their new names
+          val parameterNames = d.params.map { parameter =>
+            val name = declare(parameter.x)
+            bodyEnv = bodyEnv.updated(parameter.x, name)
+            name
+          }
+
+          val (bodySteps, bodyValue) =
+            expression(d.body, bodyEnv, localFunEnv)
+
+          val result = bodyValue.getOrElse {
+            throw new MiniScalaError(
+              "Function body must produce a normalized result",
+              d.body.pos
+            )
+          }
+
+          functionBodies += FunctionBody(
+            id,
+            parameterNames,
+            bodySteps :+ Return(result, d.body),
+            d
+          )
+        }
+
+
+
         for (e <- exps.dropRight(1)) {
-          val (statements, value) = expression(e, localEnv)
+          val (statements, value) = expression(e, localEnv, localFunEnv)
           before ++= statements
           if (value.nonEmpty) {
             before += Simple(value.get)
@@ -176,16 +310,16 @@ object Ast2Cfg {
         }
         exps.lastOption match {
           case Some(last) =>
-            val (statements, value) = expression(last, localEnv)
+            val (statements, value) = expression(last, localEnv, localFunEnv)
             (before.result() ++ statements, value)
           case None =>
             val value = at(Ast.TupleExp(Nil), exp)
             (before.result(), Some(value))
         }
       case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
-        val (condbefore, condval) = expression(condexp, env)
-        val (thenbefore, thenval) = expression(thenexp, env)
-        val (elsebefore, elseval) = expression(elseexp, env)
+        val (condbefore, condval) = expression(condexp, env, funEnv)
+        val (thenbefore, thenval) = expression(thenexp, env, funEnv)
+        val (elsebefore, elseval) = expression(elseexp, env, funEnv)
 
         val branch = Branch(
           condval.get,
@@ -196,8 +330,8 @@ object Ast2Cfg {
 
         (condbefore ++ List(branch), None)
       case Ast.WhileExp(cond, body) =>
-        val (condbefore, condval) = expression(cond, env)
-        val (bodybefore, bodyval) = expression(body, env)
+        val (condbefore, condval) = expression(cond, env, funEnv)
+        val (bodybefore, bodyval) = expression(body, env, funEnv)
 
         val branch = Branch(
           condval.get,
@@ -209,8 +343,8 @@ object Ast2Cfg {
         (condbefore ++ List(branch), None)
 
       case Ast.DoWhileExp(body, cond) =>
-        val (bodybefore, bodyval) = expression(body, env)
-        val (condbefore, condval) = expression(cond, env)
+        val (bodybefore, bodyval) = expression(body, env, funEnv)
+        val (condbefore, condval) = expression(cond, env, funEnv)
 
         val branch = Branch(
           condval.get,
@@ -220,17 +354,49 @@ object Ast2Cfg {
         )
 
         (branch :: condbefore, None)
+
+
+
+      case Ast.CallExp(Ast.VarExp(name), args) =>
+        val function = funEnv.getOrElse(
+          name,
+          throw MiniScalaError(
+            s"Unsupported call: '$name' is not a directly declared function in scope",
+            exp.pos
+          )
+        )
+
+        val before = List.newBuilder[Step]
+        val arguments = args.map { arg =>
+          val (argBefore, argValue) = expression(arg, env, funEnv)
+          before ++= argBefore
+          val value = argValue.getOrElse {
+            throw MiniScalaError("Argument must produce a normalized value", arg.pos)
+          }
+
+          // Evaluate this argument before any effects from later arguments.
+          val name = fresh("argument")
+          before += Simple(at(Ast.ValDecl(name, None, value), arg))
+          at(Ast.VarExp(name), arg)
+        }
+
+        val result = at(Ast.VarExp(fresh("callResult")), exp)
+        before += Call(function, arguments, result)
+        (before.result(), Some(result))
+
+
+
       case _ => throw MiniScalaError(s"Unsupported feature: $exp", exp.pos)
     }
 
-    def declaration(decl: Ast.Decl, env: Env): (List[Step], Env) = {
+    def declaration(decl: Ast.Decl, env: Env, funEnv: FunEnv): (List[Step], Env) = {
       val (name, opttype, rhs) = decl match {
         case Ast.ValDecl(x, t, e) => (x, t, e)
         case Ast.VarDecl(x, t, e) => (x, t, e)
         case _ => throw MiniScalaError(s"Unsupported feature: $decl", decl.pos)
       }
       // Resolve the initializer before introducing the declaration into scope.
-      val (before, value) = expression(rhs, env)
+      val (before, value) = expression(rhs, env, funEnv)
       val uniqueName = declare(name)
       val binding = decl match {
         case _: Ast.ValDecl => at(Ast.ValDecl(uniqueName, opttype, value.get), decl)
@@ -239,18 +405,25 @@ object Ast2Cfg {
       (before ++ List(Simple(binding)), env + (name -> uniqueName))
     }
 
-    program match {
-      case decl: Ast.Decl => declaration(decl, Map.empty)._1
-      case exp: Exp =>
-        val (before, value) = expression(exp, Map.empty)
-        if (value.nonEmpty)
-          before ++ List(Simple(value.get))
-        else
-          before
+    val (before, value) =
+      expression(program, Map.empty, Map.empty)
+
+    val result = value.getOrElse {
+      throw new MiniScalaError(
+        "Program must produce a normalized result",
+        program.pos
+      )
     }
+
+    NormalizedProgram(
+      before :+ Simple(result),
+      functionBodies.toList
+    )
   }
 
-  def apply(program: Exp): Graph = {
+
+
+  def makeGraph(program: Exp, steps: List[Step]): Graph = {
     def group(
                edges: List[(Node, Node)]
              ): Map[Node, Set[Node]] =
@@ -292,6 +465,20 @@ object Ast2Cfg {
               addEdge(current, continuation)
               current
 
+            case Call(function, arguments, result: Ast.VarExp) =>
+              val current = new CallNode(function, arguments, result, nodes.size)
+              nodes = current :: current.after :: nodes
+              //addEdge(current, current.after)
+              addEdge(current.after, continuation)
+              current
+
+            case Call(_, _, result) =>
+              throw MiniScalaError("Call result must be a variable", result.pos)
+
+            case Return(_, origin) =>
+              // Normalization emits one trailing Return, handled as the exit.
+              throw MiniScalaError("Return must be the final step of a function", origin.pos)
+
             case Branch(condition, thenSteps, elseSteps, doBranch) =>
               val cond = newNode(condition)
 
@@ -319,7 +506,7 @@ object Ast2Cfg {
           }
       }
 
-    val steps = statementList(program)
+    // val NormalizedProgram(steps, functionSteps) = normalize(program)
 
     // Use the final result expression as the actual exit.
     // This also gives backward slicing a meaningful criterion.
@@ -327,9 +514,14 @@ object Ast2Cfg {
       case Some(Simple(result)) =>
         newNode(result)
 
+      case Some(Return(value, origin)) =>
+        val current = new ReturnNode(value, origin, nodes.size)
+        nodes = current :: nodes
+        current
+
       case _ =>
         throw new IllegalArgumentException(
-          "statementList must end with Simple(programResult)"
+          "Expected a final Simple result or Return"
         )
     }
 
@@ -348,7 +540,46 @@ object Ast2Cfg {
       branchTargets
     )
   }
+
+  def apply(program: Exp): Cfgs = {
+    val normalized = normalize(program)
+
+    val mainGraph = makeGraph(program, normalized.mainSteps)
+
+    val functionsGraphs = normalized.functions.map {
+      body =>
+        body.id -> makeGraph(body.origin.body, body.steps)
+    }.toMap
+
+    var callEdges = Set.empty[(Node, Node)]
+    var afterCallEdges = Set.empty[(Node, Node)]
+
+    for (graph <- mainGraph :: functionsGraphs.toList.map((_, y) => y)) {
+      for (node <- graph.nodes) {
+        node match {
+          case callNode: CallNode =>
+            val functionGraph = functionsGraphs.getOrElse(callNode.function, throw MiniScalaError(
+              s"Unsupported call: '${callNode.function.name}' is not a directly declared function in scope",
+              callNode.astNode.pos
+            ))
+            val callEdge = (callNode, functionGraph.entry)
+            val afterCallEdge = (functionGraph.exit, callNode.after)
+
+            callEdges += callEdge
+            afterCallEdges += afterCallEdge
+          case _ =>
+        }
+      }
+    }
+
+
+    Cfgs(mainGraph, functionsGraphs, callEdges, afterCallEdges)
+
+
+  }
 }
+
+
 
   /*
   /**

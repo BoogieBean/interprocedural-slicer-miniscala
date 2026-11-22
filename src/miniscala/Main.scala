@@ -49,7 +49,7 @@ object Main {
 
         if (Options.pdg) {
           val cfg = Ast2Cfg(program)
-          val pdg = Pdg(cfg)
+          val pdg = Pdg(cfg.main)
           val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".pdg.dot"
           Pdg2Dot.convert(pdg, outfile)
           println(s"Program dependence graph written to $outfile")
@@ -57,7 +57,7 @@ object Main {
 
         if (Options.pdgSlice) {
           val cfg = Ast2Cfg(program)
-          val pdg = Pdg(cfg)
+          val pdg = Pdg(cfg.main)
           val slice = Pdg.backwardSlice(pdg, pdg.exit)
 
           // val slicedProgram = SourceSlice.toProgram(cfg, pdg, slice)
