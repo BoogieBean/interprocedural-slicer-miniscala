@@ -49,10 +49,23 @@ object Main {
 
         if (Options.pdg) {
           val cfg = Ast2Cfg(program)
-          val pdg = Pdg.construct(cfg)
+          val pdg = Pdg(cfg)
           val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".pdg.dot"
           Pdg2Dot.convert(pdg, outfile)
           println(s"Program dependence graph written to $outfile")
+        }
+
+        if (Options.pdgSlice) {
+          val cfg = Ast2Cfg(program)
+          val pdg = Pdg(cfg)
+          val slice = Pdg.backwardSlice(pdg, pdg.exit)
+
+          // val slicedProgram = SourceSlice.toProgram(cfg, pdg, slice)
+          // println(Unparser.unparse(slicedProgram))
+
+           pdg.nodes.filter(slice.contains).foreach { node =>
+            println(s"${node.astNode.pos}  ${node.astNode}")
+          }
         }
 
     } catch { // report all errors to the console

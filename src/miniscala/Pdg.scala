@@ -1,6 +1,6 @@
 package miniscala
 
-import miniscala.Ast.Id
+import miniscala.Ast.{Exp, Id}
 import miniscala.Ast2Cfg.{Graph, Node}
 import miniscala.Vars.{declaredVars, freeVars}
 
@@ -24,7 +24,23 @@ object Pdg {
    */
   class DataflowEdge(val from: Node, val to: Node) extends Edge
 
-  class Pdg(val nodes: List[Node], val edges: List[Edge], succ: Map[Node, Set[Edge]], pred: Map[Node, Set[Edge]]) {
+  /**
+   * An edge representing a controlflow dependence from the 'from' node to the 'to' node
+   *
+   * @param from from node
+   * @param to   to node
+   */
+  class ControlflowEdge(val from: Node, val to: Node) extends Edge
+
+  /**
+   * An edge representing a declaration dependence from the 'from' node to the 'to' node
+   *
+   * @param from from node
+   * @param to   to node
+   */
+  class DeclarationEdge(val from: Node, val to: Node) extends Edge
+
+  class Pdg(val nodes: List[Node], val edges: List[Edge], val succ: Map[Node, Set[Edge]], val pred: Map[Node, Set[Edge]], val program: Exp) {
     /**
      * Where execution begins. It can have predecessors, since a loop jumps back to it.
      */
@@ -62,6 +78,18 @@ object Pdg {
       case _ => Set.empty[Id]
     }
 
+  def declarationTo(u: Node, nodes: List[Node]): Set[Node] =
+    u.astNode match {
+      case Ast.VarDecl(id, _, _) =>
+        nodes.filter(
+          node => node.astNode match {
+            case Ast.AssignmentExp(expId, _) => expId == id
+            case _ => false
+          }
+        ).toSet
+      case _ => Set.empty[Node]
+    }
+
   /**
    * Given a starting node u and the variables it defines,
    * find the set of all nodes in the cfg that are dataflow dependent on u.
@@ -72,6 +100,7 @@ object Pdg {
    * @param visited keep track of already visited nodes in the CFG
    * @return set of all nodes that are dataflow dependent on u
    */
+
   def dataflowTo(u: Node,
                  defs: Set[Id],
                  succ: Map[Node, Set[Node]],
@@ -103,25 +132,129 @@ object Pdg {
   }
 
   /**
+   * Computes every postdominator set by iteration until no set changes (fixpoint computation).
+   * PD(u) = {u} ∪ (intersection of PD(v) for every successor v).
+   * Assumes a single exit reachable from every node in the CFG.
+   * @return A map from each node u to PD(u), including u itself.
+   */
+  def postdominate(nodes: List[Node],
+                   exit: Node,
+                   succ: Map[Node, Set[Node]]): Map[Node, Set[Node]] = {
+    val allNodes = nodes.toSet
+    var pd = nodes.map { n =>
+      n -> (if (n eq exit) Set(exit) else allNodes)
+    }.toMap
+    var changed = true
+
+    while (changed) {
+      // Read the previous map throughout this pass, then replace it as a whole.
+      val updated = nodes.map { u =>
+        val next = if (u eq exit) {
+          Set(exit)
+        } else { // if we are not at the exit node, update the PD map
+          val successorSets = succ.getOrElse(u, Set.empty[Node]).toList.map(v => pd(v)) // PD(v) for every successor v
+          val common = successorSets match { // (intersection of PD(v) for every successor v)
+            case Nil => Set.empty[Node]
+            case first :: rest =>
+              rest.foldLeft(first)((acc, set) => acc intersect set)
+          }
+          common + u
+        }
+        u -> next // update PD(u)
+      }.toMap
+
+      // Check if anything changed
+      changed = updated != pd
+      pd = updated
+    }
+
+    pd
+  }
+
+  /**
+   * Finds nodes control dependent on p using the precomputed postdominator map.
+   */
+  def controlflowTo(p: Node,
+                    succ: Map[Node, Set[Node]],
+                    pd: Map[Node, Set[Node]]): Set[Node] = {
+    var c: Set[Node] = Set.empty[Node]
+    val pdP = pd(p)
+
+    for (s <- succ.getOrElse(p, Set.empty[Node])) {
+      val pdS = pd(s)
+
+      for (q <- pdS) {
+        // Exclude strict postdominators; a loop can control its own re-execution.
+        if ((q eq p) || !pdP.contains(q))
+          c = c + q
+      }
+    }
+
+    c
+  }
+
+  /**
    * Construct the PDG of a MiniScala program from its CFG.
    * @param cfg a single Graph for the main program
    * @return the PDG graph
    */
-  def construct(cfg: Graph): Pdg = {
+  def apply(cfg: Graph): Pdg = {
     val nodes = cfg.nodes
+    val pd = postdominate(nodes, cfg.exit, cfg.succ)
     var succ = Map.empty[Node, Set[Edge]]
     var pred = Map.empty[Node, Set[Edge]]
     var edges = List.empty[Edge]
+
+    def addEdge(edge: Edge): Unit = {
+      edges = edge :: edges
+      succ = succ.updated(edge.from, succ.getOrElse(edge.from, Set.empty[Edge]) + edge)
+      pred = pred.updated(edge.to, pred.getOrElse(edge.to, Set.empty[Edge]) + edge)
+    }
+
     nodes.foreach(n => {
-      val dependent = dataflowTo(n, defines(n), cfg.succ, Set.empty[Node])
-      dependent.foreach(u => {
-        val edge = DataflowEdge(n, u)
-        edges = edge :: edges
-        succ = succ.updated(n, succ.getOrElse(n, Set.empty[Edge]) + edge)
-        pred = pred.updated(u, pred.getOrElse(u, Set.empty[Edge]) + edge)
+      // Declarations edges
+      val assignments = declarationTo(n, nodes)
+      assignments.foreach(assignment =>
+        val declarationEdge = DeclarationEdge(n, assignment)
+        addEdge(declarationEdge)
+      )
+
+      // Dataflow edges
+      val dataDependent = dataflowTo(n, defines(n), cfg.succ, Set.empty[Node])
+      dataDependent.foreach(u => {
+        val dataFlowEdge = DataflowEdge(n, u)
+        addEdge(dataFlowEdge)
+      })
+
+      // Controlflow edges
+      val controlDependent = controlflowTo(n, cfg.succ, pd)
+      controlDependent.foreach(u => {
+        val controlFlowEdge = ControlflowEdge(n, u)
+        addEdge(controlFlowEdge)
       })
     })
 
-    Pdg(nodes, edges, succ, pred)
+    new Pdg(nodes, edges, succ, pred, cfg.program)
+  }
+
+  def backwardSlice(pdg: Pdg, criterion: Node): Set[Node] = {
+    var visited = Set.empty[Node]
+    var pending = scala.collection.mutable.Queue.empty[Node]
+
+    pending.enqueue(criterion)
+
+    while (pending.nonEmpty) {
+      val currNode = pending.dequeue()
+
+      if (! visited.contains(currNode)) {
+        visited = visited + currNode
+
+        for (edge <- pdg.pred.getOrElse(currNode, Set.empty[Edge])) {
+          pending.enqueue(edge.from)
+        }
+      }
+    }
+
+    visited
   }
 }
