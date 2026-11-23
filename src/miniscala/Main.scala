@@ -38,7 +38,7 @@ object Main {
         // translate to the intermediate representation and build control-flow graphs, if enabled
         if (Options.ir) {
           val ir = Ir.translate(program)
-          print(Ir.format(ir))
+          // print(Ir.format(ir)) TODO: make format function for the intermediate representation
         }
 
         if (Options.cfg) {
