@@ -19,6 +19,7 @@ object Options {
       |  -ir        translate to intermediate representation and print it
       |  -cfg       output control-flow graphs in Graphviz dot format
       |  -pdg       output the main program dependence graph in Graphviz dot format
+      |  -sdg       output the system dependence graph in Graphviz dot format
       |  -pdgSlice output the result of the backwards traversal
     """.stripMargin
 
@@ -35,6 +36,8 @@ object Options {
   var cfg = false
 
   var pdg = false
+
+  var sdg = false
 
   var pdgSlice = false
 
@@ -54,6 +57,7 @@ object Options {
           case "-ir" => ir = true
           case "-cfg" => cfg = true
           case "-pdg" => pdg = true
+          case "-sdg" => sdg = true
           case "-pdgSlice" => pdgSlice = true
           case _ =>
             throw OptionsError(s"Error: option not recognized: $arg")

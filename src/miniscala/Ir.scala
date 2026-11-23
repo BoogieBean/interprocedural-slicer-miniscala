@@ -30,12 +30,10 @@ object Ir {
 
   case class Call(function: FunctionId,
                   arguments: List[Exp],
-                  result: Exp
-                 ) extends Step
+                  result: Exp) extends Step
 
   case class Return(value: Exp,
-                    origin: AstNode
-                   ) extends Step
+                    origin: AstNode) extends Step
 
   class FunctionId(val name: Ast.Id)
 

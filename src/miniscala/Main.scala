@@ -55,6 +55,13 @@ object Main {
           println(s"Program dependence graph written to $outfile")
         }
 
+        if (Options.sdg) {
+          val sdg = Sdg(Ast2Cfg(program))
+          val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".sdg.dot"
+          Sdg2Dot.convert(sdg, outfile)
+          println(s"System dependence graph written to $outfile")
+        }
+
         if (Options.pdgSlice) {
           val cfg = Ast2Cfg(program)
           val pdg = Pdg(cfg.main)

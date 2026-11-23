@@ -4,7 +4,7 @@ import miniscala.Ast.{AstNode, Exp}
 import miniscala.Ir.{Simple, Branch, Call, Return}
 
 object Ast2Cfg {
-  sealed abstract class Node {
+  abstract class Node {
     def astNode: AstNode
 
     def index: Int
@@ -73,8 +73,10 @@ object Ast2Cfg {
    class Cfgs(
                val main: Graph,
                val functions: Map[Ir.FunctionId, Graph],
+               val funBodies: Map[Ir.FunctionId, Ir.FunctionBody],
                val callEdges: Set[(Node, Node)],
                val afterCallEdges: Set[(Node, Node)],
+               val program: Exp
              )
 
   def makeGraph(program: Exp, steps: List[Ir.Step]): Graph = {
@@ -194,9 +196,12 @@ object Ast2Cfg {
     val normalized = Ir.translate(program)
 
     val mainGraph = makeGraph(program, normalized.mainSteps)
+    
+    var funBodies = Map.empty[Ir.FunctionId, Ir.FunctionBody]
 
     val functionsGraphs = normalized.functions.map {
       body =>
+        funBodies = funBodies.updated(body.id, body)
         body.id -> makeGraph(body.origin.body, body.steps)
     }.toMap
 
@@ -224,7 +229,7 @@ object Ast2Cfg {
       }
     }
     
-    Cfgs(mainGraph, functionsGraphs, callEdges, afterCallEdges)
+    Cfgs(mainGraph, functionsGraphs, funBodies, callEdges, afterCallEdges, program)
   }
 }
 
