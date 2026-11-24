@@ -1,10 +1,10 @@
 {
   val a = 5;
   var x = 0;
-  def func(a) = {
-     x = x + a;
+  def func(a, b) = {
+     x = x + a - b;
      x
   };
-  x = func(a);
+  x = func(a, 2);
   x
 }
