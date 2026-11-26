@@ -17,11 +17,7 @@ object Sdg {
 
   case class SummaryEdge(from: Node, to: Node) extends Edge
 
-  class StartNode(val index: Int) extends Node {
-    def astNode: AstNode = {
-      Ast.getDummy
-    }
-  }
+  class StartNode(val index: Int, val astNode : AstNode) extends Node
 
   class InNode(val astNode: AstNode, val index: Int) extends Node {
     def getInName: Ast.Id = {
@@ -113,7 +109,7 @@ object Sdg {
     val funPdgs = funPdgMap.map((_, pdg) => pdg).toList
 
     // Control flow from main start node to its pdg nodes
-    val mainStartNode = StartNode(-1)
+    val mainStartNode = StartNode(-1, Ast.getDummy)
     mainPdg.nodes.foreach(n => addEdge(ControlflowEdge(mainStartNode, n)))
 
     // Create parameter in-nodes and function start-nodes for all functions
@@ -132,7 +128,7 @@ object Sdg {
         inNodes = inNodes.updated(funId, inNodes(funId) ++ List(inNode))
       })
 
-      startNodeMap = startNodeMap.updated(funId, new StartNode(-1))
+      startNodeMap = startNodeMap.updated(funId, new StartNode(-1, cfg.funBodies(funId).origin))
     }
 
     // Add control flow edges from function start node to all the nodes in its body
@@ -262,5 +258,60 @@ object Sdg {
     val predecessors = pdgs.foldLeft(pred)((acc, pdg) => merge(acc, pdg.pred))
 
     new Sdg(allNodes, mainPdg, funPdgMap, successors, predecessors, cfg.program)
+  }
+
+  def backwardsSlice(sdg: Sdg, criterion: Node): Set[Node] = {
+    def phase1(sdg: Sdg, criterion: Node) : Set[Node] = {
+      var visited = Set.empty[Node]
+      val pending = scala.collection.mutable.Queue.empty[Node]
+
+      pending.enqueue(criterion)
+
+      while (pending.nonEmpty) {
+        val currNode = pending.dequeue()
+
+        if (!visited.contains(currNode)) {
+          visited = visited + currNode
+
+          for (edge <- sdg.pred.getOrElse(currNode, Set.empty[Edge])) {
+            edge match {
+              case ReturnEdge(_, _) =>
+              case _ => pending.enqueue(edge.from)
+            }
+          }
+        }
+      }
+
+      visited
+    }
+
+    def phase2(sdg: Sdg, s1: Set[Node]) : Set[Node] = {
+      var visited = Set.empty[Node]
+      val pending = scala.collection.mutable.Queue.empty[Node]
+
+      for (start <- s1) {
+        if (!visited.contains(start)) pending.enqueue(start)
+
+        while (pending.nonEmpty) {
+          val currNode = pending.dequeue()
+
+          if (!visited.contains(currNode)) {
+            visited = visited + currNode
+
+            for (edge <- sdg.pred.getOrElse(currNode, Set.empty[Edge])) {
+              edge match {
+                case CallEdge(_, _) =>
+                case _ => pending.enqueue(edge.from)
+              }
+            }
+          }
+        }
+      }
+
+      visited
+    }
+
+    val s1 = phase1(sdg, criterion)
+    phase2(sdg, s1)
   }
 }

@@ -55,13 +55,6 @@ object Main {
           println(s"Program dependence graph written to $outfile")
         }
 
-        if (Options.sdg) {
-          val sdg = Sdg(Ast2Cfg(program))
-          val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".sdg.dot"
-          Sdg2Dot.convert(sdg, outfile)
-          println(s"System dependence graph written to $outfile")
-        }
-
         if (Options.pdgSlice) {
           val cfg = Ast2Cfg(program)
           val pdg = Pdg(cfg.main)
@@ -75,6 +68,21 @@ object Main {
           }
         }
 
+        if (Options.sdg) {
+          val sdg = Sdg(Ast2Cfg(program))
+          val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".sdg.dot"
+          Sdg2Dot.convert(sdg, outfile)
+          println(s"System dependence graph written to $outfile")
+        }
+
+        if (Options.sdgSlice) {
+          val sdg = Sdg(Ast2Cfg(program))
+          val slice = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
+
+          sdg.nodes.filter(slice.contains).foreach { node =>
+            println(s"${node.astNode.pos}  ${node.astNode}")
+          }
+        }
     } catch { // report all errors to the console
       case e: Options.OptionsError =>
         println(e.getMessage)

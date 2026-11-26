@@ -245,7 +245,7 @@ object Pdg {
 
   def backwardSlice(pdg: Pdg, criterion: Node): Set[Node] = {
     var visited = Set.empty[Node]
-    var pending = scala.collection.mutable.Queue.empty[Node]
+    val pending = scala.collection.mutable.Queue.empty[Node]
 
     pending.enqueue(criterion)
 
