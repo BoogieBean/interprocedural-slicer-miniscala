@@ -1,7 +1,7 @@
 package miniscala
 
 import miniscala.Ast.{Exp, Id}
-import miniscala.Ast2Cfg.{Graph, Node}
+import miniscala.Ast2Cfg.{AfterCallNode, CallNode, Graph, Node}
 import miniscala.Vars.{declaredVars, freeVars}
 
 /**
@@ -12,7 +12,7 @@ object Pdg {
   /**
    * An edge between to nodes in the PDG.
    */
-  sealed abstract class Edge {
+  abstract class Edge {
     def from: Node
     def to: Node
   }
@@ -61,6 +61,12 @@ object Pdg {
     v.astNode match {
       case Ast.AssignmentExp(x, _) => Set(x)
       case decl: Ast.Decl => declaredVars(decl)
+      case Ast.CallExp(_, _) => 
+        v match {
+          case ac: AfterCallNode => 
+            Set(ac.result.x)
+          case _ => Set.empty[Id]
+        }
       case _ => Set.empty[Id]
     }
 
@@ -239,7 +245,7 @@ object Pdg {
 
   def backwardSlice(pdg: Pdg, criterion: Node): Set[Node] = {
     var visited = Set.empty[Node]
-    var pending = scala.collection.mutable.Queue.empty[Node]
+    val pending = scala.collection.mutable.Queue.empty[Node]
 
     pending.enqueue(criterion)
 

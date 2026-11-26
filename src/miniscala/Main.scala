@@ -38,7 +38,7 @@ object Main {
         // translate to the intermediate representation and build control-flow graphs, if enabled
         if (Options.ir) {
           val ir = Ir.translate(program)
-          print(Ir.format(ir))
+          // print(Ir.format(ir)) TODO: make format function for the intermediate representation
         }
 
         if (Options.cfg) {
@@ -49,7 +49,7 @@ object Main {
 
         if (Options.pdg) {
           val cfg = Ast2Cfg(program)
-          val pdg = Pdg(cfg)
+          val pdg = Pdg(cfg.main)
           val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".pdg.dot"
           Pdg2Dot.convert(pdg, outfile)
           println(s"Program dependence graph written to $outfile")
@@ -57,7 +57,7 @@ object Main {
 
         if (Options.pdgSlice) {
           val cfg = Ast2Cfg(program)
-          val pdg = Pdg(cfg)
+          val pdg = Pdg(cfg.main)
           val slice = Pdg.backwardSlice(pdg, pdg.exit)
 
           // val slicedProgram = SourceSlice.toProgram(cfg, pdg, slice)
@@ -68,6 +68,21 @@ object Main {
           }
         }
 
+        if (Options.sdg) {
+          val sdg = Sdg(Ast2Cfg(program))
+          val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".sdg.dot"
+          Sdg2Dot.convert(sdg, outfile)
+          println(s"System dependence graph written to $outfile")
+        }
+
+        if (Options.sdgSlice) {
+          val sdg = Sdg(Ast2Cfg(program))
+          val slice = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
+
+          sdg.nodes.filter(slice.contains).foreach { node =>
+            println(s"${node.astNode.pos}  ${node.astNode}")
+          }
+        }
     } catch { // report all errors to the console
       case e: Options.OptionsError =>
         println(e.getMessage)

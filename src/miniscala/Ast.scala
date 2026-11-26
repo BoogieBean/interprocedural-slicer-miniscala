@@ -8,12 +8,22 @@ import scala.util.parsing.input.{NoPosition, Position, Positional}
   * Abstract syntax tree representation of MiniScala programs.
   */
 object Ast {
+  
+  private object DummyAst {
+    val astNode = Dummy()
+  } 
+  
+  def getDummy: AstNode = {
+    DummyAst.astNode
+  }
 
   /**
     * An AST node contains information about its position in the source code.
     */
   sealed abstract class AstNode extends Positional
 
+  case class Dummy() extends AstNode
+  
   /**
     * Identifiers are just strings.
     */
