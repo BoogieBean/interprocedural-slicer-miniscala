@@ -2,7 +2,7 @@ package miniscala
 
 import miniscala.Ast2Cfg.{AfterCallNode, CallNode, Node, ReturnNode}
 import miniscala.Pdg.{ControlflowEdge, DataflowEdge, DeclarationEdge, Edge}
-import miniscala.Sdg.{CallEdge, InNode, OutNode, ReturnEdge, Sdg, StartNode}
+import miniscala.Sdg.{CallEdge, InNode, OutNode, ReturnEdge, Sdg, StartNode, SummaryEdge}
 
 import java.io.{File, PrintWriter}
 import java.util
@@ -80,6 +80,7 @@ object Sdg2Dot {
     case _: DeclarationEdge => " [color=gray,style=dotted]"
     case _: CallEdge => " [color=darkgreen,style=bold]"
     case _: ReturnEdge => " [color=purple,style=dashed]"
+    case _: SummaryEdge => " [color=hotpink,style=dotted]"
     case _ => " [color=black]"
   }
 
