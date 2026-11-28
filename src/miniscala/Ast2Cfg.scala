@@ -6,11 +6,13 @@ import miniscala.Ir.{Simple, Branch, Call, Return}
 object Ast2Cfg {
   abstract class Node {
     def astNode: AstNode
+    
+    def origin: AstNode
 
     def index: Int
   }
 
-  class StatementNode(val astNode: AstNode, val index: Int) extends Node {
+  class StatementNode(val astNode: AstNode, val origin: AstNode, val index: Int) extends Node {
     override def toString: String = s"statement $index"
   }
 
@@ -19,6 +21,7 @@ object Ast2Cfg {
   class CallNode(val function: Ir.FunctionId,
                  val arguments: List[Exp],
                  val result: Ast.VarExp,
+                 val origin: AstNode, 
                  val index: Int) extends Node {
     val astNode: Ast.CallExp = {
       val callee = Ast.VarExp(function.name).setPos(result.pos)
@@ -35,6 +38,8 @@ object Ast2Cfg {
 
     // The call expression supplies source metadata; this node binds its result.
     def astNode: Ast.CallExp = call.astNode
+    
+    def origin: AstNode = call.origin
 
     def result: Ast.VarExp = call.result
 
@@ -90,8 +95,8 @@ object Ast2Cfg {
     var edges = List.empty[(Node, Node)]
     var branchTargets = Map.empty[Node, (Node, Node)]
 
-    def newNode(ast: AstNode): Node = {
-      val n = new StatementNode(ast, nodes.size)
+    def newNode(ast: AstNode, origin: AstNode): Node = {
+      val n = new StatementNode(ast, origin, nodes.size)
       nodes = n :: nodes
       n
     }
@@ -112,13 +117,13 @@ object Ast2Cfg {
           val continuation = build(rest, next)
 
           step match {
-            case Simple(ast) =>
-              val current = newNode(ast)
+            case Simple(ast, origin) =>
+              val current = newNode(ast, origin)
               addEdge(current, continuation)
               current
 
             case Branch(condition, thenSteps, elseSteps, doBranch) =>
-              val condNode = newNode(condition)
+              val condNode = newNode(condition, Ast.getDummy)
 
               // Loop bodies return to the condition; if branches continue after the if.
               val thenAfter = if (elseSteps.isEmpty) condNode else continuation
@@ -144,13 +149,13 @@ object Ast2Cfg {
               // If it is a do-while, then we have to first execute the then-branch, otherwise check condition first
               if (doBranch) thenEntry else condNode
 
-            case Call(function, arguments, result: Ast.VarExp) =>
-              val call = new CallNode(function, arguments, result, nodes.size)
+            case Call(function, arguments, result: Ast.VarExp, origin) =>
+              val call = new CallNode(function, arguments, result, origin, nodes.size)
               nodes = call :: call.after :: nodes
               addEdge(call.after, continuation)
               call
 
-            case Call(_, _, result) => //result is not a variable read
+            case Call(_, _, result, _) => //result is not a variable read
               throw MiniScalaError("Call result must be a variable", result.pos)
 
             case Return(_, origin) =>
@@ -162,8 +167,8 @@ object Ast2Cfg {
     // Use the final result expression as the actual exit.
     // This also gives backward slicing a meaningful criterion.
     val exit = steps.lastOption match {
-      case Some(Simple(result)) =>
-        newNode(result)
+      case Some(Simple(result, origin)) =>
+        newNode(result, origin)
 
       case Some(Return(value, origin)) =>
         val resNode = new ReturnNode(value, origin, nodes.size)
@@ -202,7 +207,7 @@ object Ast2Cfg {
     val functionsGraphs = normalized.functions.map {
       body =>
         funBodies = funBodies.updated(body.id, body)
-        body.id -> makeGraph(body.origin.body, body.steps)
+        body.id -> makeGraph(body.origin, body.steps)
     }.toMap
 
     var callEdges = Set.empty[(Node, Node)]

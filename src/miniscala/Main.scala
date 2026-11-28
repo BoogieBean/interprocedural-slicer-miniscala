@@ -82,6 +82,9 @@ object Main {
           sdg.nodes.filter(slice.contains).foreach { node =>
             println(s"${node.astNode.pos}  ${node.astNode}")
           }
+
+          println("\n Corresponding executable program: \n")
+          println(Unparser.unparse(Slice2Ast(slice, sdg, program)))
         }
     } catch { // report all errors to the console
       case e: Options.OptionsError =>

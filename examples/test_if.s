@@ -5,7 +5,10 @@
   var useless = 0;
 
   if (x < 20)
-    z = z + x
+    { z = z + x;
+      if (z < 10) z = z + 1
+      else z
+    }
   else
     useless = y;
 

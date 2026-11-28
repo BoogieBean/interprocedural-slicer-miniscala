@@ -2,7 +2,7 @@ package miniscala
 
 import miniscala.Ast2Cfg.{AfterCallNode, CallNode, Node, ReturnNode}
 import miniscala.Pdg.{ControlflowEdge, DataflowEdge, DeclarationEdge, Edge}
-import miniscala.Sdg.{CallEdge, InNode, OutNode, ReturnEdge, Sdg, StartNode, SummaryEdge}
+import miniscala.Sdg.{CallEdge, InNode, ReturnEdge, Sdg, StartNode, SummaryEdge}
 
 import java.io.{File, PrintWriter}
 import java.util
@@ -49,7 +49,7 @@ object Sdg2Dot {
       for (n <- nodes) {
         val text = s"${n.index}: ${nodeText(n)}"
         val tooltip = n match {
-          case _: StartNode | _: OutNode => s"${n.getClass.getSimpleName}, index ${n.index}"
+          case _: StartNode /*| _: OutNode*/ => s"${n.getClass.getSimpleName}, index ${n.index}"
           case _ =>
             val pos = n.astNode.pos
             s"${n.getClass.getSimpleName}, index ${n.index} (line ${pos.line}, column ${pos.column})"
@@ -67,7 +67,7 @@ object Sdg2Dot {
   private def nodeText(n: Node): String = n match {
     case _: StartNode => "start"
     case in: InNode => s"in: ${Unparser.unparse(in.astNode)}"
-    case _: OutNode => "out"
+    //case _: OutNode => "out"
     case call: CallNode => s"call ${Unparser.unparse(call.astNode)}"
     case after: AfterCallNode => s"${after.result.x} = returned value"
     case returned: ReturnNode => s"return ${Unparser.unparse(returned.value)}"

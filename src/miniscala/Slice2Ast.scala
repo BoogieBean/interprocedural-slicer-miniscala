@@ -1,0 +1,322 @@
+package miniscala
+
+import miniscala.Ast2Cfg.Node
+import miniscala.Ast.{AstNode, DeclOrExp, Exp, TupleExp}
+import miniscala.Sdg.Sdg
+
+import java.util
+import scala.annotation.tailrec
+import scala.collection.mutable
+
+/**
+ * Reconstruct an executable program from an original program AST and a slice.
+ */
+object Slice2Ast {
+  /**
+   * Map from an AstNode to its "parent"/enclosing expression. 
+   * @param program The full program AST
+   * @return Map from AstNode to its parent in the AST
+   */
+  private def parentMap(program: Exp): util.IdentityHashMap[AstNode, AstNode] = {
+    val parents = new util.IdentityHashMap[AstNode, AstNode]()
+    
+    def build(node: AstNode): Unit = {
+      // Get a list of the children of a node
+      val children: List[AstNode] = node match {
+        case _: Ast.Literal | _: Ast.VarExp => Nil
+        case TupleExp(Nil) => Nil
+        case Ast.UnOpExp(_, arg) => List(arg)
+        case Ast.BinOpExp(left, _, right) => List(left, right)
+        case Ast.AssignmentExp(_, rhs) => List(rhs)
+        case Ast.ValDecl(_, _, rhs) => List(rhs)
+        case Ast.VarDecl(_, _, rhs) => List(rhs)
+        case Ast.BlockExp(vals, vars, defs, classes, exps) =>
+          vals ++ vars ++ defs ++ classes ++ exps
+        case Ast.DefDecl(_, params, _, body) =>
+          params :+ body
+        case Ast.CallExp(funexp, args) =>
+          funexp :: args
+        case _: Ast.FunParam => Nil
+        case _ =>
+          throw MiniScalaError("Unsupported AST node in parent traversal", node.pos)
+      }
+
+      // Update the parent-map
+      children.foreach { child =>
+        parents.put(child, node)
+        build(child)
+      }
+    }
+
+    build(program)
+    parents
+  }
+
+  private def needValue(exp: Exp): Option[Exp] = {
+    exp match {
+      case Ast.BlockExp(vals, vars, defs, classes, exps) =>
+        exps.lastOption
+      case _ => None
+    }
+  }
+
+  /**
+   * Given a program slice and the original program, start from the 'origin' ast nodes in the slice,
+   * and derive a set of AstNodes within the original program that would correspond to an *executable* slice.
+   * Thus, this function starts from the origin nodes and keeps the dependent Ast nodes, such that the result set of
+   * nodes correspond to an executable subset of the original program.
+   * @param slice Set of Cfg nodes included in the program slice.
+   * @param program The full original program.
+   * @param parentMap Map that maps AstNodes to their parent node in the program.
+   * @return The set of relevant nodes to keep in the program, derived from dependencies on the slice nodes.
+   */
+  def findRelevantNodes(program: Exp,
+                        slice: Set[Node],
+                        parentMap: util.IdentityHashMap[AstNode, AstNode]
+                       ): util.Set[AstNode] = {
+    val relevantNodes = mutable.Queue.empty[AstNode]
+    slice.foreach(n => relevantNodes.enqueue(n.origin))
+
+    def enqueueParent(node: AstNode): Unit = {
+      val parent = parentMap.get(node)
+      if (parent != null) relevantNodes.enqueue(parent)
+    }
+
+    @tailrec
+    def enqueueExpValue(exp: Exp): Unit = {
+      val expValue = needValue(exp)
+      if (expValue.nonEmpty) {
+        relevantNodes.enqueue(expValue.get)
+        enqueueExpValue(expValue.get)
+      }
+    }
+
+    val declarations = Declarations.analyze(program)
+
+    // Make an Identity-based Set, so that two different objects
+    // such as VarExp("x") and VarExp("x") are not treated as being the same.
+    val resultNodes = util.Collections.newSetFromMap(
+      new util.IdentityHashMap[AstNode, java.lang.Boolean]()
+    )
+
+    while (relevantNodes.nonEmpty) {
+      val curr = relevantNodes.dequeue()
+
+      // Always include parent in relevant nodes
+
+      // If a node doesn't have a parent, just include it in the relevant nodes.
+
+      // Also need to include further dependencies later on
+      curr match {
+        case literal: Ast.Literal =>
+          if (resultNodes.add(literal)) enqueueParent(curr)
+        case Ast.TupleExp(Nil) =>
+          if (resultNodes.add(curr)) enqueueParent(curr)
+        case Ast.VarExp (x) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            val declNode = declarations(curr).node
+            relevantNodes.enqueue(declNode)
+          }
+        case Ast.UnOpExp (op, exp) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(exp)
+            enqueueExpValue(exp)
+          }
+        case Ast.BinOpExp (leftexp, op, rightexp) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(leftexp)
+            relevantNodes.enqueue(rightexp)
+            enqueueExpValue(leftexp)
+            enqueueExpValue(rightexp)
+          }
+        // TODO: If the variable x is irrelevant in the slice, then don't call enqueueExpValue(exp). Same for decls.
+        case Ast.AssignmentExp (x, exp) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            val declNode = declarations(curr).node
+            relevantNodes.enqueue(declNode)
+            relevantNodes.enqueue(exp)
+            enqueueExpValue(exp)
+          }
+        case Ast.BlockExp (vals, vars, _, _, exps) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+          }
+        case Ast.CallExp(funexp, args) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+
+            val defNode = declarations(funexp).node
+            relevantNodes.enqueue(defNode)
+
+            relevantNodes.enqueue(funexp)
+            // enqueueExpValue(funexp)
+
+            args.foreach(a => // TODO: optimization could be to remove unused parameters and args
+              relevantNodes.enqueue(a)
+              enqueueExpValue(a)
+            )
+          }
+        case Ast.ValDecl(x, _, exp) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(exp)
+            enqueueExpValue(exp)
+          }
+        case Ast.VarDecl(x, _, exp) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(exp)
+            enqueueExpValue(exp)
+          }
+        case Ast.DefDecl(fun, params, optrestype, body) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(body)
+            enqueueExpValue(body) // TODO: only keep function result if it's needed in program slice
+          }
+        case _: Ast.FunParam =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+          }
+        case _: Ast.Dummy =>
+        case _ => throw MiniScalaError("Unsupported AST node", curr.pos)
+      }
+    }
+
+    resultNodes
+  }
+
+  /**
+   * Given a set of relevant AstNodes from a program, then this function filters the program and
+   * returns a new program that only includes the relevant nodes.
+   * @param program The full program.
+   * @param relevantNodes A subset of AstNodes from the original program. This subset must result in a valid program.
+   * @return A filtered version/subset of the original program.
+   */
+  def filterProgram(program: DeclOrExp, relevantNodes: util.Set[AstNode]): Option[Exp] = {
+    program match {
+      case literal: Ast.Literal =>
+        Some(literal).filter(relevantNodes.contains)
+      case e @ Ast.TupleExp(Nil) =>
+        Some(e).filter(relevantNodes.contains)
+      case e : Ast.VarExp =>
+        Some(e).filter(relevantNodes.contains)
+      case Ast.UnOpExp (op, exp) =>
+        if (relevantNodes.contains(program)) {
+          val filteredExp = filterProgram(exp, relevantNodes).get
+          Some(Ast.UnOpExp(op, filteredExp).setPos(program.pos))
+        }
+        else
+          None
+      case Ast.BinOpExp (leftexp, op, rightexp) =>
+        if (relevantNodes.contains(program)) {
+          val lfilteredExp = filterProgram(leftexp, relevantNodes).get
+          val rfilteredExp = filterProgram(rightexp, relevantNodes).get
+          Some(Ast.BinOpExp(lfilteredExp, op, rfilteredExp).setPos(program.pos))
+        }
+        else
+          None
+      case Ast.AssignmentExp (x, exp) =>
+        if (relevantNodes.contains(program)) {
+          val filteredExp = filterProgram(exp, relevantNodes).get
+          Some(Ast.AssignmentExp(x, filteredExp).setPos(program.pos))
+        }
+        else
+          None
+      case Ast.BlockExp (vals, vars, defs, classes, exps) =>
+        if (relevantNodes.contains(program)) {
+          // Filter val decls
+          val filteredValOpts = vals.map(vdecl => {
+            if (relevantNodes.contains(vdecl)) {
+              val filteredExp = filterProgram(vdecl.exp, relevantNodes).get
+              Some(Ast.ValDecl(vdecl.x, vdecl.opttype, filteredExp).setPos(program.pos))
+            }
+            else
+              None
+          })
+          val filteredVals = filteredValOpts.filter(opt => opt.nonEmpty).map(opt => opt.get)
+
+          // Filter var decls
+          val filteredVarOpts = vars.map(vdecl => {
+            if (relevantNodes.contains(vdecl)) {
+              val filteredExp = filterProgram(vdecl.exp, relevantNodes).get
+              Some(Ast.VarDecl(vdecl.x, vdecl.opttype, filteredExp).setPos(program.pos))
+            }
+            else
+              None
+          })
+          val filteredVars = filteredVarOpts.filter(opt => opt.nonEmpty).map(opt => opt.get)
+
+          // Filter function defs
+          val filteredDefOpts = defs.map(funDef => {
+            if (relevantNodes.contains(funDef)) {
+              val filteredBody = filterProgram(funDef.body, relevantNodes).get
+              Some(Ast.DefDecl(funDef.fun, funDef.params, funDef.optrestype, filteredBody))
+            }
+            else
+              None
+          })
+          val filteredDefs = filteredDefOpts.filter(opt => opt.nonEmpty).map(opt => opt.get)
+
+          // Filter expressions
+          val filteredExpOpts = exps.map(e => filterProgram(e, relevantNodes))
+          val filteredExps = filteredExpOpts.filter(opt => opt.nonEmpty).map(opt => opt.get)
+
+          Some(Ast.BlockExp(filteredVals, filteredVars, filteredDefs, classes, filteredExps)
+            .setPos(program.pos))
+        }
+        else
+          None
+      case call @ Ast.CallExp(funexp, args) =>
+        if (relevantNodes.contains(call)) {
+          val filteredFun = filterProgram(funexp, relevantNodes).get
+          val filteredArgs = args.map(arg =>
+            filterProgram(arg, relevantNodes).get
+          )
+          Some(Ast.CallExp(filteredFun, filteredArgs).setPos(call.pos))
+        }
+        else
+          None
+      case _ => throw MiniScalaError("Feature not supported in Slice2Ast yet", program.pos)
+    }
+  }
+
+  /**
+   * Reconstruct a valid executable program from a slice of the program.
+   * @param slice Set of Cfg nodes included in the program slice.
+   * @param program The full original program.
+   * @return A valid executable program constructed from the slice.
+   */
+  def apply(slice: Set[Node], sdg: Sdg, program: Exp): Exp = {
+    var cfgSlice = slice
+    val parents = parentMap(program)
+    var relevantAst = findRelevantNodes(program, cfgSlice, parents)
+
+    // Update relevant nodes using findRelevantNodes and SDG dependencies until a fixpoint is reached.
+    var changed = true
+    while (changed) {
+      val newCriteria = sdg.nodes.filter { node =>
+        relevantAst.contains(node.origin) &&
+          !cfgSlice.contains(node)
+      }
+
+      val expandedSlice =
+        cfgSlice ++ newCriteria.flatMap { node =>
+          Sdg.backwardsSlice(sdg, node)
+        }
+
+      changed = expandedSlice != cfgSlice
+      cfgSlice = expandedSlice
+
+      if (changed) {
+        relevantAst = findRelevantNodes(program, cfgSlice, parents)
+      }
+    }
+
+    filterProgram(program, relevantAst).getOrElse(Ast.TupleExp(Nil))
+  }
+}
