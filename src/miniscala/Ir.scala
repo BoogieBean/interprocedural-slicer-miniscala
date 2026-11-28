@@ -159,6 +159,18 @@ object Ir {
       case _ => Set.empty[Ast.Id]
     }
 
+    def isLoopResult(value: NormalizedValue): Boolean =
+      (value.code, value.origin) match {
+        case (Ast.TupleExp(Nil), _: Ast.WhileExp) => true
+        case (Ast.TupleExp(Nil), _: Ast.DoWhileExp) => true
+        case _ => false
+      }
+
+    def discardedValueSteps(value: Option[NormalizedValue]): List[Step] =
+      value.filterNot(isLoopResult).toList.map { v =>
+        Simple(v.code, v.origin, Some(v.origin))
+      }
+
     // Return statements to execute first, followed by the remaining value expression.
     def expression(exp: Exp, env: Env, funEnv: FunEnv): (List[Step], Option[NormalizedValue]) = exp match {
       case literal: Ast.Literal =>
@@ -272,9 +284,7 @@ object Ir {
         for (e <- exps.dropRight(1)) {
           val (statements, value) = expression(e, localEnv, localFunEnv)
           before ++= statements
-          if (value.nonEmpty) {
-            before += Simple(value.get.code, value.get.origin, Some(value.get.origin))
-          }
+          before ++= discardedValueSteps(value)
         }
         exps.lastOption match {
           case Some(last) =>
@@ -314,7 +324,7 @@ object Ir {
 
         val branch = Branch(
           condval.get.code,
-          bodybefore ++ List(Simple(bodyval.get.code, bodyval.get.origin)),
+          bodybefore ++ discardedValueSteps(bodyval),
           None,
           doBranch = false
         )
@@ -326,7 +336,7 @@ object Ir {
 
         val branch = Branch(
           condval.get.code,
-          bodybefore ++ List(Simple(bodyval.get.code, bodyval.get.origin)),
+          bodybefore ++ discardedValueSteps(bodyval),
           None,
           doBranch = true
         )
