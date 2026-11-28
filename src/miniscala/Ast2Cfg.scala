@@ -9,10 +9,14 @@ object Ast2Cfg {
     
     def origin: AstNode
 
+    /** A value-only step; keeping its source container alone does not require it. */
+    def valueOf: Option[Exp] = None
+
     def index: Int
   }
 
-  class StatementNode(val astNode: AstNode, val origin: AstNode, val index: Int) extends Node {
+  class StatementNode(val astNode: AstNode, val origin: AstNode, val index: Int,
+                      override val valueOf: Option[Exp] = None) extends Node {
     override def toString: String = s"statement $index"
   }
 
@@ -48,7 +52,8 @@ object Ast2Cfg {
     override def toString: String = s"after call $index"
   }
 
-  class ReturnNode(val value: Exp, val origin: AstNode, val index: Int) extends Node {
+  class ReturnNode(val value: Exp, val origin: AstNode, val index: Int,
+                   override val valueOf: Option[Exp] = None) extends Node {
     def astNode: Exp = value
 
     override def toString: String = s"return $index"
@@ -95,8 +100,8 @@ object Ast2Cfg {
     var edges = List.empty[(Node, Node)]
     var branchTargets = Map.empty[Node, (Node, Node)]
 
-    def newNode(ast: AstNode, origin: AstNode): Node = {
-      val n = new StatementNode(ast, origin, nodes.size)
+    def newNode(ast: AstNode, origin: AstNode, valueOf: Option[Exp] = None): Node = {
+      val n = new StatementNode(ast, origin, nodes.size, valueOf)
       nodes = n :: nodes
       n
     }
@@ -117,13 +122,13 @@ object Ast2Cfg {
           val continuation = build(rest, next)
 
           step match {
-            case Simple(ast, origin) =>
-              val current = newNode(ast, origin)
+            case Simple(ast, origin, valueOf) =>
+              val current = newNode(ast, origin, valueOf)
               addEdge(current, continuation)
               current
 
-            case Branch(condition, thenSteps, elseSteps, doBranch) =>
-              val condNode = newNode(condition, Ast.getDummy)
+            case Branch(condition, thenSteps, elseSteps, doBranch, origin) =>
+              val condNode = newNode(condition, origin)
 
               // Loop bodies return to the condition; if branches continue after the if.
               val thenAfter = if (elseSteps.isEmpty) condNode else continuation
@@ -158,7 +163,7 @@ object Ast2Cfg {
             case Call(_, _, result, _) => //result is not a variable read
               throw MiniScalaError("Call result must be a variable", result.pos)
 
-            case Return(_, origin) =>
+            case Return(_, origin, _) =>
               // Normalization emits one trailing Return, handled as the exit.
               throw MiniScalaError("Return must be the final step of a function", origin.pos)
           }
@@ -167,11 +172,11 @@ object Ast2Cfg {
     // Use the final result expression as the actual exit.
     // This also gives backward slicing a meaningful criterion.
     val exit = steps.lastOption match {
-      case Some(Simple(result, origin)) =>
-        newNode(result, origin)
+      case Some(Simple(result, origin, valueOf)) =>
+        newNode(result, origin, valueOf)
 
-      case Some(Return(value, origin)) =>
-        val resNode = new ReturnNode(value, origin, nodes.size)
+      case Some(Return(value, origin, valueOf)) =>
+        val resNode = new ReturnNode(value, origin, nodes.size, valueOf)
         nodes = resNode :: nodes
         resNode
 

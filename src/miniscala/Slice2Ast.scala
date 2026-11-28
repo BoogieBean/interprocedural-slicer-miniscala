@@ -5,13 +5,16 @@ import miniscala.Ast.{AstNode, DeclOrExp, Exp, TupleExp}
 import miniscala.Sdg.Sdg
 
 import java.util
-import scala.annotation.tailrec
 import scala.collection.mutable
 
 /**
  * Reconstruct an executable program from an original program AST and a slice.
  */
 object Slice2Ast {
+  case class Relevance(
+                        nodes: util.Set[AstNode],
+                        valueNeeded: util.Set[AstNode]
+                      )
   /**
    * Map from an AstNode to its "parent"/enclosing expression. 
    * @param program The full program AST
@@ -37,6 +40,8 @@ object Slice2Ast {
         case Ast.CallExp(funexp, args) =>
           funexp :: args
         case _: Ast.FunParam => Nil
+        case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
+          condexp :: thenexp :: List(elseexp)
         case _ =>
           throw MiniScalaError("Unsupported AST node in parent traversal", node.pos)
       }
@@ -52,14 +57,6 @@ object Slice2Ast {
     parents
   }
 
-  private def needValue(exp: Exp): Option[Exp] = {
-    exp match {
-      case Ast.BlockExp(vals, vars, defs, classes, exps) =>
-        exps.lastOption
-      case _ => None
-    }
-  }
-
   /**
    * Given a program slice and the original program, start from the 'origin' ast nodes in the slice,
    * and derive a set of AstNodes within the original program that would correspond to an *executable* slice.
@@ -73,22 +70,39 @@ object Slice2Ast {
   def findRelevantNodes(program: Exp,
                         slice: Set[Node],
                         parentMap: util.IdentityHashMap[AstNode, AstNode]
-                       ): util.Set[AstNode] = {
+                       ): Relevance = {
     val relevantNodes = mutable.Queue.empty[AstNode]
-    slice.foreach(n => relevantNodes.enqueue(n.origin))
+    val valueNeeded = util.Collections.newSetFromMap(
+      new util.IdentityHashMap[AstNode, java.lang.Boolean]()
+    )
 
     def enqueueParent(node: AstNode): Unit = {
       val parent = parentMap.get(node)
       if (parent != null) relevantNodes.enqueue(parent)
     }
 
-    @tailrec
     def enqueueExpValue(exp: Exp): Unit = {
-      val expValue = needValue(exp)
-      if (expValue.nonEmpty) {
-        relevantNodes.enqueue(expValue.get)
-        enqueueExpValue(expValue.get)
+      if (valueNeeded.add(exp)) {
+        relevantNodes.enqueue(exp)
+
+        exp match {
+          case Ast.BlockExp(_, _, _, _, exps) =>
+            exps.lastOption.foreach(enqueueExpValue)
+
+          case Ast.IfThenElseExp(_, thenexp, elseexp) =>
+            enqueueExpValue(thenexp)
+            enqueueExpValue(elseexp)
+
+          case _ =>
+        }
       }
+    }
+
+    // A selected value-only CFG step means its source value really is needed.
+    // A selected decision/effect node only requires its source structure.
+    slice.foreach { node =>
+      relevantNodes.enqueue(node.origin)
+      node.valueOf.foreach(enqueueExpValue)
     }
 
     val declarations = Declarations.analyze(program)
@@ -98,6 +112,7 @@ object Slice2Ast {
     val resultNodes = util.Collections.newSetFromMap(
       new util.IdentityHashMap[AstNode, java.lang.Boolean]()
     )
+
 
     while (relevantNodes.nonEmpty) {
       val curr = relevantNodes.dequeue()
@@ -120,15 +135,16 @@ object Slice2Ast {
           }
         case Ast.UnOpExp (op, exp) =>
           if (resultNodes.add(curr)) {
+            // A retained operator still executes even if its result is discarded.
+            // Its normalized step supplies the dependencies of its operands.
+            valueNeeded.add(curr)
             enqueueParent(curr)
-            relevantNodes.enqueue(exp)
             enqueueExpValue(exp)
           }
         case Ast.BinOpExp (leftexp, op, rightexp) =>
           if (resultNodes.add(curr)) {
+            valueNeeded.add(curr)
             enqueueParent(curr)
-            relevantNodes.enqueue(leftexp)
-            relevantNodes.enqueue(rightexp)
             enqueueExpValue(leftexp)
             enqueueExpValue(rightexp)
           }
@@ -138,7 +154,6 @@ object Slice2Ast {
             enqueueParent(curr)
             val declNode = declarations(curr).node
             relevantNodes.enqueue(declNode)
-            relevantNodes.enqueue(exp)
             enqueueExpValue(exp)
           }
         case Ast.BlockExp (vals, vars, _, _, exps) =>
@@ -156,84 +171,87 @@ object Slice2Ast {
             // enqueueExpValue(funexp)
 
             args.foreach(a => // TODO: optimization could be to remove unused parameters and args
-              relevantNodes.enqueue(a)
               enqueueExpValue(a)
             )
           }
         case Ast.ValDecl(x, _, exp) =>
           if (resultNodes.add(curr)) {
             enqueueParent(curr)
-            relevantNodes.enqueue(exp)
             enqueueExpValue(exp)
           }
         case Ast.VarDecl(x, _, exp) =>
           if (resultNodes.add(curr)) {
             enqueueParent(curr)
-            relevantNodes.enqueue(exp)
             enqueueExpValue(exp)
           }
         case Ast.DefDecl(fun, params, optrestype, body) =>
           if (resultNodes.add(curr)) {
             enqueueParent(curr)
-            relevantNodes.enqueue(body)
             enqueueExpValue(body) // TODO: only keep function result if it's needed in program slice
           }
         case _: Ast.FunParam =>
           if (resultNodes.add(curr)) {
             enqueueParent(curr)
           }
+        case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(thenexp) // Delete these 2 lines for empty
+            relevantNodes.enqueue(elseexp) // block replacement
+            enqueueExpValue(condexp)
+          }
         case _: Ast.Dummy =>
         case _ => throw MiniScalaError("Unsupported AST node", curr.pos)
       }
     }
 
-    resultNodes
+    Relevance(resultNodes, valueNeeded)
   }
 
   /**
    * Given a set of relevant AstNodes from a program, then this function filters the program and
    * returns a new program that only includes the relevant nodes.
    * @param program The full program.
-   * @param relevantNodes A subset of AstNodes from the original program. This subset must result in a valid program.
+   * @param relevance A subset of AstNodes from the original program. This subset must result in a valid program.
    * @return A filtered version/subset of the original program.
    */
-  def filterProgram(program: DeclOrExp, relevantNodes: util.Set[AstNode]): Option[Exp] = {
+  def filterProgram(program: DeclOrExp, relevance: Relevance): Option[Exp] = {
     program match {
       case literal: Ast.Literal =>
-        Some(literal).filter(relevantNodes.contains)
+        Some(literal).filter(relevance.nodes.contains)
       case e @ Ast.TupleExp(Nil) =>
-        Some(e).filter(relevantNodes.contains)
+        Some(e).filter(relevance.nodes.contains)
       case e : Ast.VarExp =>
-        Some(e).filter(relevantNodes.contains)
+        Some(e).filter(relevance.nodes.contains)
       case Ast.UnOpExp (op, exp) =>
-        if (relevantNodes.contains(program)) {
-          val filteredExp = filterProgram(exp, relevantNodes).get
+        if (relevance.nodes.contains(program)) {
+          val filteredExp = filterProgram(exp, relevance).get
           Some(Ast.UnOpExp(op, filteredExp).setPos(program.pos))
         }
         else
           None
       case Ast.BinOpExp (leftexp, op, rightexp) =>
-        if (relevantNodes.contains(program)) {
-          val lfilteredExp = filterProgram(leftexp, relevantNodes).get
-          val rfilteredExp = filterProgram(rightexp, relevantNodes).get
+        if (relevance.nodes.contains(program)) {
+          val lfilteredExp = filterProgram(leftexp, relevance).get
+          val rfilteredExp = filterProgram(rightexp, relevance).get
           Some(Ast.BinOpExp(lfilteredExp, op, rfilteredExp).setPos(program.pos))
         }
         else
           None
       case Ast.AssignmentExp (x, exp) =>
-        if (relevantNodes.contains(program)) {
-          val filteredExp = filterProgram(exp, relevantNodes).get
+        if (relevance.nodes.contains(program)) {
+          val filteredExp = filterProgram(exp, relevance).get
           Some(Ast.AssignmentExp(x, filteredExp).setPos(program.pos))
         }
         else
           None
       case Ast.BlockExp (vals, vars, defs, classes, exps) =>
-        if (relevantNodes.contains(program)) {
+        if (relevance.nodes.contains(program)) {
           // Filter val decls
           val filteredValOpts = vals.map(vdecl => {
-            if (relevantNodes.contains(vdecl)) {
-              val filteredExp = filterProgram(vdecl.exp, relevantNodes).get
-              Some(Ast.ValDecl(vdecl.x, vdecl.opttype, filteredExp).setPos(program.pos))
+            if (relevance.nodes.contains(vdecl)) {
+              val filteredExp = filterProgram(vdecl.exp, relevance).get
+              Some(Ast.ValDecl(vdecl.x, vdecl.opttype, filteredExp).setPos(vdecl.pos))
             }
             else
               None
@@ -242,9 +260,9 @@ object Slice2Ast {
 
           // Filter var decls
           val filteredVarOpts = vars.map(vdecl => {
-            if (relevantNodes.contains(vdecl)) {
-              val filteredExp = filterProgram(vdecl.exp, relevantNodes).get
-              Some(Ast.VarDecl(vdecl.x, vdecl.opttype, filteredExp).setPos(program.pos))
+            if (relevance.nodes.contains(vdecl)) {
+              val filteredExp = filterProgram(vdecl.exp, relevance).get
+              Some(Ast.VarDecl(vdecl.x, vdecl.opttype, filteredExp).setPos(vdecl.pos))
             }
             else
               None
@@ -253,9 +271,9 @@ object Slice2Ast {
 
           // Filter function defs
           val filteredDefOpts = defs.map(funDef => {
-            if (relevantNodes.contains(funDef)) {
-              val filteredBody = filterProgram(funDef.body, relevantNodes).get
-              Some(Ast.DefDecl(funDef.fun, funDef.params, funDef.optrestype, filteredBody))
+            if (relevance.nodes.contains(funDef)) {
+              val filteredBody = filterProgram(funDef.body, relevance).get
+              Some(Ast.DefDecl(funDef.fun, funDef.params, funDef.optrestype, filteredBody).setPos(funDef.pos))
             }
             else
               None
@@ -263,7 +281,7 @@ object Slice2Ast {
           val filteredDefs = filteredDefOpts.filter(opt => opt.nonEmpty).map(opt => opt.get)
 
           // Filter expressions
-          val filteredExpOpts = exps.map(e => filterProgram(e, relevantNodes))
+          val filteredExpOpts = exps.map(e => filterProgram(e, relevance))
           val filteredExps = filteredExpOpts.filter(opt => opt.nonEmpty).map(opt => opt.get)
 
           Some(Ast.BlockExp(filteredVals, filteredVars, filteredDefs, classes, filteredExps)
@@ -272,12 +290,25 @@ object Slice2Ast {
         else
           None
       case call @ Ast.CallExp(funexp, args) =>
-        if (relevantNodes.contains(call)) {
-          val filteredFun = filterProgram(funexp, relevantNodes).get
+        if (relevance.nodes.contains(call)) {
+          val filteredFun = filterProgram(funexp, relevance).get
           val filteredArgs = args.map(arg =>
-            filterProgram(arg, relevantNodes).get
+            filterProgram(arg, relevance).get
           )
           Some(Ast.CallExp(filteredFun, filteredArgs).setPos(call.pos))
+        }
+        else
+          None
+      case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
+        if (relevance.nodes.contains(program)) {
+          val filteredCond = filterProgram(condexp, relevance).get
+          val filteredThen = filterProgram(thenexp, relevance).get
+          val filteredElse = filterProgram(elseexp, relevance).get
+
+          Some(
+            Ast.IfThenElseExp(filteredCond, filteredThen, filteredElse)
+              .setPos(program.pos)
+          )
         }
         else
           None
@@ -300,7 +331,8 @@ object Slice2Ast {
     var changed = true
     while (changed) {
       val newCriteria = sdg.nodes.filter { node =>
-        relevantAst.contains(node.origin) &&
+        relevantAst.nodes.contains(node.origin) &&
+          node.valueOf.forall(relevantAst.valueNeeded.contains) &&
           !cfgSlice.contains(node)
       }
 

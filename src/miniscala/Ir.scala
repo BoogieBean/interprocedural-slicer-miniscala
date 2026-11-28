@@ -21,13 +21,17 @@ object Ir {
    */
   sealed trait Step
 
+  // valueOf marks steps that only compute/carry a source value. Source writes
+  // have no such marker and remain relevant independently of their Unit result.
   case class Simple(code: DeclOrExp,
-                     origin: AstNode) extends Step
+                     origin: AstNode,
+                     valueOf: Option[Exp] = None) extends Step
 
   case class Branch(condition: Exp,
                     thenSteps: List[Step],
                     elseSteps: Option[List[Step]],
-                    doBranch: Boolean) extends Step
+                    doBranch: Boolean,
+                    origin: AstNode = Ast.getDummy) extends Step
 
   case class Call(function: FunctionId,
                   arguments: List[Exp],
@@ -35,7 +39,8 @@ object Ir {
                   origin: AstNode) extends Step
 
   case class Return(value: Exp,
-                    origin: AstNode) extends Step
+                    origin: AstNode,
+                    valueOf: Option[Exp] = None) extends Step
 
   class FunctionId(val name: Ast.Id)
 
@@ -58,7 +63,7 @@ object Ir {
 
   case class NormalizedValue(
                          code: Exp,
-                         origin: DeclOrExp
+                         origin: Exp
                        )
   /**
    * Flattens the program into statements/steps in evaluation order.
@@ -117,10 +122,10 @@ object Ir {
 
     // Checks what variables are written to in a step
     def writes(step: Step): Set[Ast.Id] = step match {
-      case Simple(code, _) =>
+      case Simple(code, _, _) =>
         writesAst(code)
 
-      case Branch(condition, thenSteps, elseSteps, _) =>
+      case Branch(condition, thenSteps, elseSteps, _, _) =>
         val conditionWrites = writesAst(condition)
         val thenWrites = thenSteps.flatMap(s => writes(s)).toSet
 
@@ -132,7 +137,7 @@ object Ir {
 
         conditionWrites ++ thenWrites ++ elseWrites
 
-      case Return(value, _) =>
+      case Return(value, _, _) =>
         writesAst(value)
 
       case Call(_, args, result, _) =>
@@ -169,8 +174,12 @@ object Ir {
         (before, Some(NormalizedValue(value, exp)))
       case Ast.AssignmentExp(x, rhs) =>
         val (before, rhsVal) = expression(rhs, env, funEnv)
-        val value = at(Ast.AssignmentExp(env.getOrElse(x, x), rhsVal.get.code), exp)
-        (before, Some(NormalizedValue(value, exp)))
+        val value = rhsVal.getOrElse {
+          throw IrError("Assignment rhs must be a value", rhs)
+        }
+        val assignment = at(Ast.AssignmentExp(env.getOrElse(x, x), value.code), exp)
+        (before :+ Simple(assignment, exp),
+          Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.BinOpExp(left, op, right) =>
         val (leftBefore, leftValue) = expression(left, env, funEnv)
         val (rightBefore, rightValue) = expression(right, env, funEnv)
@@ -191,7 +200,7 @@ object Ir {
         if (rightBefore.nonEmpty && !canDelayLeft) {
           // Save the left value before executing statements from the right operand.
           val name = fresh("temp")
-          val saveLeft = Simple(at(Ast.ValDecl(name, None, leftValue.get.code), left), left)
+          val saveLeft = Simple(at(Ast.ValDecl(name, None, leftValue.get.code), left), left, Some(left))
           val read = at(Ast.VarExp(name), left)
           val binopValue = at(Ast.BinOpExp(read, op, rightValue.get.code), exp)
           (leftBefore ++ List(saveLeft) ++ rightBefore,
@@ -253,8 +262,8 @@ object Ir {
           functionBodies += FunctionBody(
             funId,
             parameterNames,
-            bodySteps :+ Return(result.code, result.origin),
-            funDecl.body, 
+            bodySteps :+ Return(result.code, result.origin, Some(result.origin)),
+            funDecl.body,
             funDecl
           )
         }
@@ -264,7 +273,7 @@ object Ir {
           val (statements, value) = expression(e, localEnv, localFunEnv)
           before ++= statements
           if (value.nonEmpty) {
-            before += Simple(value.get.code, value.get.origin)
+            before += Simple(value.get.code, value.get.origin, Some(value.get.origin))
           }
         }
         exps.lastOption match {
@@ -280,14 +289,25 @@ object Ir {
         val (thenbefore, thenval) = expression(thenexp, env, funEnv)
         val (elsebefore, elseval) = expression(elseexp, env, funEnv)
 
+        val resultName = fresh("ifResult")
+        val result = at(Ast.VarExp(resultName), exp)
+
+        def assignResult(value: NormalizedValue): Step =
+          Simple(
+            at(Ast.AssignmentExp(resultName, value.code), value.origin),
+            value.origin,
+            Some(value.origin)
+          )
+
         val branch = Branch(
           condval.get.code,
-          thenbefore ++ List(Simple(thenval.get.code, thenval.get.origin)),
-          Some(elsebefore ++ List(Simple(elseval.get.code, elseval.get.origin))),
-          doBranch = false
+          thenbefore :+ assignResult(thenval.get),
+          Some(elsebefore :+ assignResult(elseval.get)),
+          doBranch = false,
+          origin = exp
         )
 
-        (condbefore ++ List(branch), None)
+        (condbefore ++ List(branch), Some(NormalizedValue(result, exp)))
       case Ast.WhileExp(cond, body) =>
         val (condbefore, condval) = expression(cond, env, funEnv)
         val (bodybefore, bodyval) = expression(body, env, funEnv)
@@ -334,7 +354,7 @@ object Ir {
 
           // Evaluate this argument before any effects from later arguments.
           val name = fresh("argument")
-          before += Simple(at(Ast.ValDecl(name, None, value.code), arg), arg)
+          before += Simple(at(Ast.ValDecl(name, None, value.code), arg), arg, Some(arg))
           at(Ast.VarExp(name), arg)
         }
 
@@ -373,7 +393,7 @@ object Ir {
     }
 
     NormalizedProgram(
-      before :+ Simple(result.code, result.origin),
+      before :+ Simple(result.code, result.origin, Some(result.origin)),
       functionBodies.toList
     )
   }
