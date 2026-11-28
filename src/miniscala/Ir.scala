@@ -163,6 +163,7 @@ object Ir {
       (value.code, value.origin) match {
         case (Ast.TupleExp(Nil), _: Ast.WhileExp) => true
         case (Ast.TupleExp(Nil), _: Ast.DoWhileExp) => true
+        case (Ast.TupleExp(Nil), _: Ast.AssignmentExp) => true
         case _ => false
       }
 

@@ -157,6 +157,7 @@ object Ast2Cfg {
             case Call(function, arguments, result: Ast.VarExp, origin) =>
               val call = new CallNode(function, arguments, result, origin, nodes.size)
               nodes = call :: call.after :: nodes
+              addEdge(call, call.after)
               addEdge(call.after, continuation)
               call
 

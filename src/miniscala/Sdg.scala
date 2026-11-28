@@ -67,7 +67,6 @@ object Sdg {
 
     while (queue.nonEmpty) {
       val size = queue.size
-      println(size)
       for (i <- 0 until size) {
         val curr = queue.dequeue()
         if (curr eq target) b = true
@@ -226,10 +225,8 @@ object Sdg {
           inNodes(call.function).foreach(in =>
             edges.foreach {
               case CallEdge(actualIn, formalIn) =>
-                println("reached")
                 val isCallInNode = callInNodes(call).contains(actualIn)
                 if ((formalIn eq in) && isCallInNode) {
-                  println("reached2")
                   //find path from 'to' to out-node
                   val dataEdges = dataflowMap(call.function)
                   var tempSucc = funPdgMap(call.function).succ

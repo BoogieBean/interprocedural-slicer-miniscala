@@ -8,6 +8,129 @@ import scala.runtime.stdLibPatches.Predef.assert
 
 
 class Slice2AstTest extends AnyFunSuite {
+  test("combined features preserve the result of a large program") {
+    // Exercise every supported AST form, all operators, nested calls, and shadowed names.
+    // Unused declarations, a function, and writes are mixed into the live computation.
+    val program = Parser.parse("""
+      {
+        val base: Int = 4;
+        val factor: Float = 2.0f;
+        val label: String = "ok";
+        val missing = null;
+        val unit = ();
+        val ready: Boolean = true;
+        val dead = 999;
+        var total: Int = 0;
+        var i: Int = 0;
+        var noise = 0;
+        def adjust(base: Int, delta: Int): Int = {
+          val local = base + delta;
+          val unusedLocal = 99;
+          def twice(v: Int): Int = {
+            v * 2
+          };
+          noise = noise + 1;
+          twice(local)
+        };
+        def unusedFunction(x) = {
+          x + dead
+        };
+        while (i < 3) {
+          total = total + i;
+          noise = noise + 10;
+          i = i + 1
+        };
+        do {
+          total = total + 1;
+          i = i - 1
+        } while (0 < i);
+        total = total + adjust(base, {
+          val base = 2;
+          base + 1
+        });
+        if (((ready & !(total <= 0)) | false) &&
+            ((label + "!") == "ok!") &&
+            ((missing == null) && (unit == ())) || false) {
+          total = {
+            val bump = -2;
+            val unusedBump = 50;
+            total - bump
+          }
+        } else {
+          noise = 100;
+          total = 0
+        };
+        noise = 200;
+        ((total / 2 + total % 3) max 10) + factor
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        val base: Int = 4;
+        val factor: Float = 2.0f;
+        val label: String = "ok";
+        val missing = null;
+        val unit = ();
+        val ready: Boolean = true;
+        var total: Int = 0;
+        var i: Int = 0;
+        def adjust(base: Int, delta: Int): Int = {
+          val local = base + delta;
+          def twice(v: Int): Int = {
+            v * 2
+          };
+          twice(local)
+        };
+        while (i < 3) {
+          total = total + i;
+          i = i + 1
+        };
+        do {
+          total = total + 1;
+          i = i - 1
+        } while (0 < i);
+        total = total + adjust(base, {
+          val base = 2;
+          base + 1
+        });
+        if (((ready & !(total <= 0)) | false) &&
+            ((label + "!") == "ok!") &&
+            ((missing == null) && (unit == ())) || false) {
+          total = {
+            val bump = -2;
+            total - bump
+          }
+        } else {
+          total = 0
+        };
+        ((total / 2 + total % 3) max 10) + factor
+      }
+    """)
+
+    // Slice backwards from the final result through the complete AST/CFG/SDG pipeline.
+    val cfg = Ast2Cfg(program)
+    val sdg = Sdg(cfg)
+    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
+    val actual = Slice2Ast(selectedNodes, sdg, program)
+
+    val originalResult = Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
+    val slicedResult = Interpreter.eval(actual, Map.empty, Map.empty, Map.empty)._1
+    // The loops produce 6, adjust adds 14, and the branch adds 2; the final result is 14.0f.
+    assert(originalResult == Interpreter.FloatVal(14.0f), "Unexpected original result")
+    // Removing dead code must preserve the final value across all the combined features.
+    assert(slicedResult == originalResult, "The slice changed the program's result")
+
+    val reparsed = Parser.parse(Unparser.unparse(actual))
+    // Reconstructed source must represent the same AST, including types and nested scopes.
+    assert(reparsed == actual, "The emitted source changed the AST")
+    
+
+    // Retain the interacting live features while removing the explicitly unused code.
+    assert(actual == expected,
+      "Unexpected slice!\nExpected: " + Unparser.unparse(expected) +
+        "\nActual:   " + Unparser.unparse(actual))
+  }
+
   test("valDecls") {
     // Parse the original program and the expected sliced program.
     val program = Parser.parse("""
