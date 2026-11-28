@@ -42,6 +42,10 @@ object Slice2Ast {
         case _: Ast.FunParam => Nil
         case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
           condexp :: thenexp :: List(elseexp)
+        case Ast.WhileExp(cond, body) =>
+          cond :: List(body)
+        case Ast.DoWhileExp(body, cond) =>
+          body :: List(cond)
         case _ =>
           throw MiniScalaError("Unsupported AST node in parent traversal", node.pos)
       }
@@ -198,7 +202,22 @@ object Slice2Ast {
             enqueueParent(curr)
             relevantNodes.enqueue(thenexp) // Delete these 2 lines for empty
             relevantNodes.enqueue(elseexp) // block replacement
+            relevantNodes.enqueue(condexp)
             enqueueExpValue(condexp)
+          }
+        case Ast.WhileExp(cond, body) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(cond)
+            enqueueExpValue(cond)
+            relevantNodes.enqueue(body)
+          }
+        case Ast.DoWhileExp(body, cond) =>
+          if (resultNodes.add(curr)) {
+            enqueueParent(curr)
+            relevantNodes.enqueue(cond)
+            enqueueExpValue(cond)
+            relevantNodes.enqueue(body)
           }
         case _: Ast.Dummy =>
         case _ => throw MiniScalaError("Unsupported AST node", curr.pos)
@@ -309,6 +328,22 @@ object Slice2Ast {
             Ast.IfThenElseExp(filteredCond, filteredThen, filteredElse)
               .setPos(program.pos)
           )
+        }
+        else
+          None
+      case Ast.WhileExp(cond, body) =>
+        if (relevance.nodes.contains(program)) {
+          val filteredCond = filterProgram(cond, relevance).get
+          val filteredBody = filterProgram(body, relevance).get
+          Some(Ast.WhileExp(filteredCond, filteredBody))
+        }
+        else
+          None
+      case Ast.DoWhileExp(body, cond) =>
+        if (relevance.nodes.contains(program)) {
+          val filteredCond = filterProgram(cond, relevance).get
+          val filteredBody = filterProgram(body, relevance).get
+          Some(Ast.DoWhileExp(filteredBody, filteredCond))
         }
         else
           None

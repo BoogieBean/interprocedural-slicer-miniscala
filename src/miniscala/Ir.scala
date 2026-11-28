@@ -319,8 +319,7 @@ object Ir {
           doBranch = false
         )
 
-        (condbefore ++ List(branch), None)
-
+        (condbefore ++ List(branch), Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.DoWhileExp(body, cond) =>
         val (bodybefore, bodyval) = expression(body, env, funEnv)
         val (condbefore, condval) = expression(cond, env, funEnv)
@@ -332,9 +331,7 @@ object Ir {
           doBranch = true
         )
 
-        (branch :: condbefore, None)
-
-
+        (branch :: condbefore, Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.CallExp(Ast.VarExp(name), args) =>
         val function = funEnv.getOrElse(
           name,
