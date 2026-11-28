@@ -23,6 +23,4 @@ class IrTest extends AnyFunSuite {
     ), "Nested blocks should be flattened in evaluation order")
     assert(normalized.functions.isEmpty, "No function bodies should be generated")
   }
-
-
 }
