@@ -17,9 +17,9 @@ object Sdg {
 
   case class SummaryEdge(from: Node, to: Node) extends Edge
 
-  class StartNode(val index: Int, val astNode : AstNode) extends Node
+  class StartNode(val index: Int, val astNode: AstNode, val origin: AstNode) extends Node
 
-  class InNode(val astNode: AstNode, val index: Int) extends Node {
+  class InNode(val astNode: AstNode, val origin: AstNode, val index: Int) extends Node {
     def getInName: Ast.Id = {
       astNode match {
         case AssignmentExp(x, exp) => exp match {
@@ -31,12 +31,12 @@ object Sdg {
     }
   }
 
-  // not used for now
+  /* not used for now
   class OutNode(val index: Int) extends Node {
     def astNode: AstNode = {
       Ast.getDummy
     }
-  }
+  }*/
 
   class Sdg(
              val nodes: List[Node],
@@ -67,7 +67,6 @@ object Sdg {
 
     while (queue.nonEmpty) {
       val size = queue.size
-      println(size)
       for (i <- 0 until size) {
         val curr = queue.dequeue()
         if (curr eq target) b = true
@@ -109,7 +108,7 @@ object Sdg {
     val funPdgs = funPdgMap.map((_, pdg) => pdg).toList
 
     // Control flow from main start node to its pdg nodes
-    val mainStartNode = StartNode(-1, Ast.getDummy)
+    val mainStartNode = StartNode(-1, Ast.getDummy, Ast.getDummy) //TODO: correct origin?
     mainPdg.nodes.foreach(n => addEdge(ControlflowEdge(mainStartNode, n)))
 
     // Create parameter in-nodes and function start-nodes for all functions
@@ -124,11 +123,11 @@ object Sdg {
       params.foreach(p => {
         val name = fresh_in(p)
         val assignment = Ast.AssignmentExp(p, VarExp(name))
-        val inNode = new InNode(assignment, -1)
+        val inNode = new InNode(assignment, cfg.funBodies(funId).origin, -1)
         inNodes = inNodes.updated(funId, inNodes(funId) ++ List(inNode))
       })
 
-      startNodeMap = startNodeMap.updated(funId, new StartNode(-1, cfg.funBodies(funId).origin))
+      startNodeMap = startNodeMap.updated(funId, new StartNode(-1, cfg.funBodies(funId).origin, cfg.funBodies(funId).decl))
     }
 
     // Add control flow edges from function start node to all the nodes in its body
@@ -154,7 +153,7 @@ object Sdg {
           for ((paramInNode, arg) <- functionInNodes.zip(call.arguments)) {
             // Add actual in nodes
             val assignment = AssignmentExp(paramInNode.getInName, arg)
-            val callInNode = InNode(assignment, -1)
+            val callInNode = InNode(assignment, call.origin, -1)
             val currInNodes = callInNodes.getOrElse(call, Set.empty)
             callInNodes = callInNodes.updated(call, currInNodes + callInNode)
 
@@ -226,10 +225,8 @@ object Sdg {
           inNodes(call.function).foreach(in =>
             edges.foreach {
               case CallEdge(actualIn, formalIn) =>
-                println("reached")
                 val isCallInNode = callInNodes(call).contains(actualIn)
                 if ((formalIn eq in) && isCallInNode) {
-                  println("reached2")
                   //find path from 'to' to out-node
                   val dataEdges = dataflowMap(call.function)
                   var tempSucc = funPdgMap(call.function).succ

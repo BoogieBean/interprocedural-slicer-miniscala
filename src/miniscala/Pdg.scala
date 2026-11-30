@@ -235,8 +235,9 @@ object Pdg {
       // Controlflow edges
       val controlDependent = controlflowTo(n, cfg.succ, pd)
       controlDependent.foreach(u => {
-        val controlFlowEdge = ControlflowEdge(n, u)
-        addEdge(controlFlowEdge)
+        if (n != u)
+          val controlFlowEdge = ControlflowEdge(n, u)
+          addEdge(controlFlowEdge)
       })
     })
 

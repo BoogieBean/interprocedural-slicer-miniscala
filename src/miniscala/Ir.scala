@@ -21,19 +21,26 @@ object Ir {
    */
   sealed trait Step
 
-  case class Simple(node: DeclOrExp) extends Step
+  // valueOf marks steps that only compute/carry a source value. Source writes
+  // have no such marker and remain relevant independently of their Unit result.
+  case class Simple(code: DeclOrExp,
+                     origin: AstNode,
+                     valueOf: Option[Exp] = None) extends Step
 
   case class Branch(condition: Exp,
                     thenSteps: List[Step],
                     elseSteps: Option[List[Step]],
-                    doBranch: Boolean) extends Step
+                    doBranch: Boolean,
+                    origin: AstNode = Ast.getDummy) extends Step
 
   case class Call(function: FunctionId,
                   arguments: List[Exp],
-                  result: Exp) extends Step
+                  result: Exp,
+                  origin: AstNode) extends Step
 
   case class Return(value: Exp,
-                    origin: AstNode) extends Step
+                    origin: AstNode,
+                    valueOf: Option[Exp] = None) extends Step
 
   class FunctionId(val name: Ast.Id)
 
@@ -41,18 +48,23 @@ object Ir {
                       val id: FunctionId,
                       val parameters: List[Ast.Id],
                       val steps: List[Step],
-                      val origin: Ast.DefDecl
+                      val origin: Ast.Exp,
+                      val decl: Ast.DefDecl
                     )
 
   /**
    * A fully normalized MiniScala program is represented as the Steps of the 'main' expression,
    * as well as a list of all the function bodies of the program.
    */
-   class NormalizedProgram(
+  class NormalizedProgram(
                             val mainSteps: List[Step],
                             val functions: List[FunctionBody]
                           )
 
+  case class NormalizedValue(
+                         code: Exp,
+                         origin: Exp
+                       )
   /**
    * Flattens the program into statements/steps in evaluation order.
    * A block's final expression is substituted into the enclosing expression. (i.e., blocks are normalized)
@@ -110,10 +122,10 @@ object Ir {
 
     // Checks what variables are written to in a step
     def writes(step: Step): Set[Ast.Id] = step match {
-      case Simple(node) =>
-        writesAst(node)
+      case Simple(code, _, _) =>
+        writesAst(code)
 
-      case Branch(condition, thenSteps, elseSteps, _) =>
+      case Branch(condition, thenSteps, elseSteps, _, _) =>
         val conditionWrites = writesAst(condition)
         val thenWrites = thenSteps.flatMap(s => writes(s)).toSet
 
@@ -125,10 +137,10 @@ object Ir {
 
         conditionWrites ++ thenWrites ++ elseWrites
 
-      case Return(value, _) =>
+      case Return(value, _, _) =>
         writesAst(value)
 
-      case Call(_, args, result) =>
+      case Call(_, args, result, _) =>
         val argsWrites = args.foldLeft(Set.empty[Ast.Id])((acc, arg) => acc ++ writesAst(arg))
         val resultWrites = writesAst(result)
 
@@ -147,21 +159,40 @@ object Ir {
       case _ => Set.empty[Ast.Id]
     }
 
+    def isLoopResult(value: NormalizedValue): Boolean =
+      (value.code, value.origin) match {
+        case (Ast.TupleExp(Nil), _: Ast.WhileExp) => true
+        case (Ast.TupleExp(Nil), _: Ast.DoWhileExp) => true
+        case (Ast.TupleExp(Nil), _: Ast.AssignmentExp) => true
+        case _ => false
+      }
+
+    def discardedValueSteps(value: Option[NormalizedValue]): List[Step] =
+      value.filterNot(isLoopResult).toList.map { v =>
+        Simple(v.code, v.origin, Some(v.origin))
+      }
+
     // Return statements to execute first, followed by the remaining value expression.
-    def expression(exp: Exp, env: Env, funEnv: FunEnv): (List[Step], Option[Exp]) = exp match {
-      case literal: Ast.Literal => (Nil, Some(literal))
+    def expression(exp: Exp, env: Env, funEnv: FunEnv): (List[Step], Option[NormalizedValue]) = exp match {
+      case literal: Ast.Literal =>
+        (Nil, Some(NormalizedValue(literal, literal)))
       case Ast.VarExp(x) =>
         val value = at(Ast.VarExp(env.getOrElse(x, x)), exp)
-        (Nil, Some(value))
-      case Ast.TupleExp(Nil) => (Nil, Some(exp)) // Unit, also the result of an empty block.
+        (Nil, Some(NormalizedValue(value, exp)))
+      case Ast.TupleExp(Nil) =>
+        (Nil, Some(NormalizedValue(exp, exp))) // Unit, also the result of an empty block.
       case Ast.UnOpExp(op, arg) =>
         val (before, argVal) = expression(arg, env, funEnv)
-        val value = at(Ast.UnOpExp(op, argVal.get), exp)
-        (before, Some(value))
+        val value = at(Ast.UnOpExp(op, argVal.get.code), exp)
+        (before, Some(NormalizedValue(value, exp)))
       case Ast.AssignmentExp(x, rhs) =>
         val (before, rhsVal) = expression(rhs, env, funEnv)
-        val value = at(Ast.AssignmentExp(env.getOrElse(x, x), rhsVal.get), exp)
-        (before, Some(value))
+        val value = rhsVal.getOrElse {
+          throw IrError("Assignment rhs must be a value", rhs)
+        }
+        val assignment = at(Ast.AssignmentExp(env.getOrElse(x, x), value.code), exp)
+        (before :+ Simple(assignment, exp),
+          Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.BinOpExp(left, op, right) =>
         val (leftBefore, leftValue) = expression(left, env, funEnv)
         val (rightBefore, rightValue) = expression(right, env, funEnv)
@@ -172,8 +203,8 @@ object Ir {
           throw IrError(s"Unsupported feature: $exp", exp)
 
         val canDelayLeft = leftValue match {
-          case Some(_: Ast.Literal) => true
-          case Some(Ast.VarExp(x)) =>
+          case Some(NormalizedValue(_: Ast.Literal, _)) => true
+          case Some(NormalizedValue(Ast.VarExp(x), _)) =>
             // If the rhs writes to a variable that lhs uses, then we need to execute lhs first.
             // Thus, we wouldn't be able to delay it.
             !rightBefore.exists(s => writes(s).contains(x))
@@ -182,13 +213,14 @@ object Ir {
         if (rightBefore.nonEmpty && !canDelayLeft) {
           // Save the left value before executing statements from the right operand.
           val name = fresh("temp")
-          val saveLeft = Simple(at(Ast.ValDecl(name, None, leftValue.get), left))
+          val saveLeft = Simple(at(Ast.ValDecl(name, None, leftValue.get.code), left), left, Some(left))
           val read = at(Ast.VarExp(name), left)
-          val binopValue = at(Ast.BinOpExp(read, op, rightValue.get), exp)
-          (leftBefore ++ List(saveLeft) ++ rightBefore, Some(binopValue))
+          val binopValue = at(Ast.BinOpExp(read, op, rightValue.get.code), exp)
+          (leftBefore ++ List(saveLeft) ++ rightBefore,
+            Some(NormalizedValue(binopValue, exp)))
         } else {
-          val binopValue = at(Ast.BinOpExp(leftValue.get, op, rightValue.get), exp)
-          (leftBefore ++ rightBefore, Some(binopValue))
+          val binopValue = at(Ast.BinOpExp(leftValue.get.code, op, rightValue.get.code), exp)
+          (leftBefore ++ rightBefore, Some(NormalizedValue(binopValue, exp)))
         }
       case Ast.BlockExp(vals, vars, defs, classes, exps) =>
         if (classes.nonEmpty)
@@ -243,7 +275,8 @@ object Ir {
           functionBodies += FunctionBody(
             funId,
             parameterNames,
-            bodySteps :+ Return(result, funDecl.body),
+            bodySteps :+ Return(result.code, result.origin, Some(result.origin)),
+            funDecl.body,
             funDecl
           )
         }
@@ -252,9 +285,7 @@ object Ir {
         for (e <- exps.dropRight(1)) {
           val (statements, value) = expression(e, localEnv, localFunEnv)
           before ++= statements
-          if (value.nonEmpty) {
-            before += Simple(value.get)
-          }
+          before ++= discardedValueSteps(value)
         }
         exps.lastOption match {
           case Some(last) =>
@@ -262,48 +293,56 @@ object Ir {
             (before.result() ++ statements, value)
           case None =>
             val value = at(Ast.TupleExp(Nil), exp)
-            (before.result(), Some(value))
+            (before.result(), Some(NormalizedValue(value, exp)))
         }
       case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
         val (condbefore, condval) = expression(condexp, env, funEnv)
         val (thenbefore, thenval) = expression(thenexp, env, funEnv)
         val (elsebefore, elseval) = expression(elseexp, env, funEnv)
 
+        val resultName = fresh("ifResult")
+        val result = at(Ast.VarExp(resultName), exp)
+
+        def assignResult(value: NormalizedValue): Step =
+          Simple(
+            at(Ast.AssignmentExp(resultName, value.code), value.origin),
+            value.origin,
+            Some(value.origin)
+          )
+
         val branch = Branch(
-          condval.get,
-          thenbefore ++ List(Simple(thenval.get)),
-          Some(elsebefore ++ List(Simple(elseval.get))),
-          doBranch = false
+          condval.get.code,
+          thenbefore :+ assignResult(thenval.get),
+          Some(elsebefore :+ assignResult(elseval.get)),
+          doBranch = false,
+          origin = exp
         )
 
-        (condbefore ++ List(branch), None)
+        (condbefore ++ List(branch), Some(NormalizedValue(result, exp)))
       case Ast.WhileExp(cond, body) =>
         val (condbefore, condval) = expression(cond, env, funEnv)
         val (bodybefore, bodyval) = expression(body, env, funEnv)
 
         val branch = Branch(
-          condval.get,
-          bodybefore ++ List(Simple(bodyval.get)),
+          condval.get.code,
+          bodybefore ++ discardedValueSteps(bodyval),
           None,
           doBranch = false
         )
 
-        (condbefore ++ List(branch), None)
-
+        (condbefore ++ List(branch), Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.DoWhileExp(body, cond) =>
         val (bodybefore, bodyval) = expression(body, env, funEnv)
         val (condbefore, condval) = expression(cond, env, funEnv)
 
         val branch = Branch(
-          condval.get,
-          bodybefore ++ List(Simple(bodyval.get)),
+          condval.get.code,
+          bodybefore ++ discardedValueSteps(bodyval),
           None,
           doBranch = true
         )
 
-        (branch :: condbefore, None)
-
-
+        (branch :: condbefore, Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.CallExp(Ast.VarExp(name), args) =>
         val function = funEnv.getOrElse(
           name,
@@ -323,13 +362,13 @@ object Ir {
 
           // Evaluate this argument before any effects from later arguments.
           val name = fresh("argument")
-          before += Simple(at(Ast.ValDecl(name, None, value), arg))
+          before += Simple(at(Ast.ValDecl(name, None, value.code), arg), arg, Some(arg))
           at(Ast.VarExp(name), arg)
         }
 
         val result = at(Ast.VarExp(fresh("callResult")), exp)
-        before += Call(function, arguments, result)
-        (before.result(), Some(result))
+        before += Call(function, arguments, result, exp)
+        (before.result(), Some(NormalizedValue(result, exp)))
 
 
       case _ => throw IrError(s"Unsupported feature: $exp", exp)
@@ -345,10 +384,10 @@ object Ir {
       val (before, value) = expression(rhs, env, funEnv)
       val uniqueName = declare(name)
       val binding = decl match {
-        case _: Ast.ValDecl => at(Ast.ValDecl(uniqueName, opttype, value.get), decl)
-        case _ => at(Ast.VarDecl(uniqueName, opttype, value.get), decl)
+        case _: Ast.ValDecl => at(Ast.ValDecl(uniqueName, opttype, value.get.code), decl)
+        case _ => at(Ast.VarDecl(uniqueName, opttype, value.get.code), decl)
       }
-      (before ++ List(Simple(binding)), env + (name -> uniqueName))
+      (before ++ List(Simple(binding, decl)), env + (name -> uniqueName))
     }
 
     val (before, value) =
@@ -362,7 +401,7 @@ object Ir {
     }
 
     NormalizedProgram(
-      before :+ Simple(result),
+      before :+ Simple(result.code, result.origin, Some(result.origin)),
       functionBodies.toList
     )
   }

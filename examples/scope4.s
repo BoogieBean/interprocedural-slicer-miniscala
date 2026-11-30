@@ -16,3 +16,16 @@
   x = func1(a, 2);
   x
 }
+
+/*
+{ 
+  val a = 5; 
+  var x = 0; 
+  def func1(a,b) = { 
+    x = ((x + a) - b); 
+    x 
+  }; 
+  x = func1(a,2); 
+  x 
+}
+*/
