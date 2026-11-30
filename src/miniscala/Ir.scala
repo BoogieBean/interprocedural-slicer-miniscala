@@ -204,10 +204,11 @@ object Ir {
 
         val canDelayLeft = leftValue match {
           case Some(NormalizedValue(_: Ast.Literal, _)) => true
-          case Some(NormalizedValue(Ast.VarExp(x), _)) =>
+          //case Some(NormalizedValue(Ast.VarExp(x), _)) =>
             // If the rhs writes to a variable that lhs uses, then we need to execute lhs first.
             // Thus, we wouldn't be able to delay it.
-            !rightBefore.exists(s => writes(s).contains(x))
+            // The line below does not support if a function call changes what the left variable uses.
+            //!rightBefore.exists(s => writes(s).contains(x))
           case _ => false
         }
         if (rightBefore.nonEmpty && !canDelayLeft) {
