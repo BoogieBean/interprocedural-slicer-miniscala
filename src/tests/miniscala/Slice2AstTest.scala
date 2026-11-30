@@ -213,7 +213,7 @@ class Slice2AstTest extends AnyFunSuite {
         if ((x < 20)) {
           z = (z + x);
           if ((z < 10)) z = (z + 1)
-          else z
+          else { }
         } else { };
         z
       }

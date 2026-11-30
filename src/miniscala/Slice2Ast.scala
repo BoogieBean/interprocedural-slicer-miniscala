@@ -200,8 +200,6 @@ object Slice2Ast {
         case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
           if (resultNodes.add(curr)) {
             enqueueParent(curr)
-            relevantNodes.enqueue(thenexp) // Delete these 2 lines for empty
-            relevantNodes.enqueue(elseexp) // block replacement
             relevantNodes.enqueue(condexp)
             enqueueExpValue(condexp)
           }
@@ -225,6 +223,28 @@ object Slice2Ast {
     }
 
     Relevance(resultNodes, valueNeeded)
+  }
+
+  /** Keep effects of an unused branch, giving both arms the same Unit type. */
+  private def discardResult(exp: Exp): Exp = {
+    def returnsUnit(e: Exp): Boolean = e match {
+      case Ast.TupleExp(Nil) | _: Ast.AssignmentExp => true
+      case Ast.BlockExp(_, _, _, _, exps) => exps.lastOption.forall(returnsUnit)
+      case Ast.IfThenElseExp(_, thenexp, elseexp) =>
+        returnsUnit(thenexp) && returnsUnit(elseexp)
+      case _ => false
+    }
+
+    if (returnsUnit(exp)) exp
+    else {
+      val unit = Ast.TupleExp(Nil).setPos(exp.pos)
+      exp match {
+        case block: Ast.BlockExp =>
+          block.copy(exps = block.exps :+ unit).setPos(exp.pos)
+        case _ =>
+          Ast.BlockExp(Nil, Nil, Nil, Nil, List(exp, unit)).setPos(exp.pos)
+      }
+    }
   }
 
   /**
@@ -321,13 +341,22 @@ object Slice2Ast {
       case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
         if (relevance.nodes.contains(program)) {
           val filteredCond = filterProgram(condexp, relevance).get
-          val filteredThen = filterProgram(thenexp, relevance).get
-          val filteredElse = filterProgram(elseexp, relevance).get
 
-          Some(
-            Ast.IfThenElseExp(filteredCond, filteredThen, filteredElse)
-              .setPos(program.pos)
-          )
+          def filterBranch(branch: Exp): Exp = {
+            val filtered = filterProgram(branch, relevance)
+            if (relevance.valueNeeded.contains(program)) filtered.get
+            else {
+              // An if always needs two syntactic arms, even when one has no
+              // relevant effects. Empty blocks and trailing Unit discard values.
+              val effects = filtered.getOrElse(
+                Ast.BlockExp(Nil, Nil, Nil, Nil, Nil).setPos(branch.pos)
+              )
+              discardResult(effects)
+            }
+          }
+
+          Some(Ast.IfThenElseExp(filteredCond, filterBranch(thenexp), filterBranch(elseexp))
+            .setPos(program.pos))
         }
         else
           None
