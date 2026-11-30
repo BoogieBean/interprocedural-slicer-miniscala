@@ -152,6 +152,127 @@ class Ast2CfgTest extends AnyFunSuite {
     assertEdges(graph, Set(bodyNode -> branch, branch -> bodyNode, branch -> graph.exit))
   }
 
+  test("&& evaluates right-hand effects only on the true branch") {
+    val program = Parser.parse("{ val enabled = true; var x = 0; enabled && { x = 1; true } }")
+    val graph = Ast2Cfg(program).main
+    val enabled = graph.nodes.find(_.astNode == ValDecl("enabled", None, BoolLit(true))).get
+    val x = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
+    val write = graph.nodes.find(_.astNode == AssignmentExp("x", IntLit(1))).get
+    val condition = graph.branchTargets.keys.head
+    val result = graph.exit.astNode.asInstanceOf[VarExp]
+    val trueResult = graph.nodes.find(_.astNode == AssignmentExp(result.x, BoolLit(true))).get
+    val falseResult = graph.nodes.find(_.astNode == AssignmentExp(result.x, BoolLit(false))).get
+
+    // The graph contains two declarations, a condition, a write, two result bindings, and an exit.
+    assert(graph.nodes.size == 7)
+    // Execution starts with the declaration of the left operand.
+    assert(graph.entry == enabled)
+    // The branch tests the left operand, not the result of evaluating the whole expression.
+    assert(condition.astNode == VarExp("enabled"))
+    // True enters the right-hand block; false skips its write and supplies false directly.
+    assert(graph.branchTargets == Map(condition -> (write, falseResult)))
+    // Both paths supply the shared result, and the right-hand write is never hoisted before the test.
+    assertEdges(graph, Set(
+      enabled -> x, x -> condition,
+      condition -> write, write -> trueResult, trueResult -> graph.exit,
+      condition -> falseResult, falseResult -> graph.exit
+    ))
+  }
+
+  test("|| evaluates right-hand effects only on the false branch") {
+    val program = Parser.parse("{ val enabled = false; var x = 0; enabled || { x = 1; false } }")
+    val graph = Ast2Cfg(program).main
+    val enabled = graph.nodes.find(_.astNode == ValDecl("enabled", None, BoolLit(false))).get
+    val x = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
+    val write = graph.nodes.find(_.astNode == AssignmentExp("x", IntLit(1))).get
+    val condition = graph.branchTargets.keys.head
+    val result = graph.exit.astNode.asInstanceOf[VarExp]
+    val trueResult = graph.nodes.find(_.astNode == AssignmentExp(result.x, BoolLit(true))).get
+    val falseResult = graph.nodes.find(_.astNode == AssignmentExp(result.x, BoolLit(false))).get
+
+    // Both Boolean outcomes bind the same result temporary without adding unrelated nodes.
+    assert(graph.nodes.size == 7)
+    // The left operand's declaration executes first.
+    assert(graph.entry == enabled)
+    // Only the left operand determines whether the right-hand block executes.
+    assert(condition.astNode == VarExp("enabled"))
+    // True supplies true immediately; false enters the right-hand block containing the write.
+    assert(graph.branchTargets == Map(condition -> (trueResult, write)))
+    // The right-hand write lies exclusively on the false path, and both paths join at the result read.
+    assertEdges(graph, Set(
+      enabled -> x, x -> condition,
+      condition -> trueResult, trueResult -> graph.exit,
+      condition -> write, write -> falseResult, falseResult -> graph.exit
+    ))
+  }
+
+  test("while evaluates condition effects before the first check and after every body execution") {
+    val program = Parser.parse("{ var x = 0; while ({ x = x + 1; x < 3 }) { x = x + 10 }; x }")
+    val graph = Ast2Cfg(program).main
+    val declaration = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
+    val body = graph.nodes.find(
+      _.astNode == AssignmentExp("x", BinOpExp(VarExp("x"), PlusBinOp(), IntLit(10)))
+    ).get
+    val condition = graph.branchTargets.keys.head
+    val conditionWrites = graph.nodes.filter(
+      _.astNode == AssignmentExp("x", BinOpExp(VarExp("x"), PlusBinOp(), IntLit(1)))
+    )
+
+    // This normalization uses separate nodes for the initial condition effect and the repeated effect.
+    assert(conditionWrites.size == 2)
+    val initialCheck = conditionWrites.head
+    val repeatedCheck = conditionWrites.last
+    // Initialization, the two condition writes, the test, the body, and the final read are all required.
+    assert(graph.nodes.size == 6)
+    // The variable is initialized before the first condition evaluation.
+    assert(graph.entry == declaration)
+    // The branch tests the value obtained after the condition's assignment.
+    assert(condition.astNode == BinOpExp(VarExp("x"), LessThanBinOp(), IntLit(3)))
+    // The program returns x after the loop has finished.
+    assert(graph.exit.astNode == VarExp("x"))
+    // True enters the body; false exits without evaluating the condition's effects again.
+    assert(graph.branchTargets == Map(condition -> (body, graph.exit)))
+    // Both the initial entry and the loop's back edge execute a condition write before the test.
+    assertEdges(graph, Set(
+      declaration -> initialCheck, initialCheck -> condition,
+      condition -> body, body -> repeatedCheck, repeatedCheck -> condition,
+      condition -> graph.exit
+    ))
+  }
+
+  test("do-while evaluates condition effects after the body without repeating them on exit") {
+    val program = Parser.parse("{ var x = 0; do { x = x + 10 } while ({ x = x + 1; x < 3 }); x }")
+    val graph = Ast2Cfg(program).main
+    val declaration = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
+    val body = graph.nodes.find(
+      _.astNode == AssignmentExp("x", BinOpExp(VarExp("x"), PlusBinOp(), IntLit(10)))
+    ).get
+    val condition = graph.branchTargets.keys.head
+    val conditionWrites = graph.nodes.filter(
+      _.astNode == AssignmentExp("x", BinOpExp(VarExp("x"), PlusBinOp(), IntLit(1)))
+    )
+
+    // Leaving the loop must not perform an extra condition assignment after the false test.
+    assert(graph.branchTargets == Map(condition -> (body, graph.exit)),
+      "The false edge must go straight to the continuation, without repeating condition effects")
+    // A single condition-write node is revisited on every iteration after the body.
+    assert(conditionWrites.size == 1)
+    val conditionWrite = conditionWrites.head
+    // Only initialization, body, condition write, condition test, and the final read need nodes.
+    assert(graph.nodes.size == 5)
+    // Execution begins by initializing x.
+    assert(graph.entry == declaration)
+    // The condition tests the updated x after the body and condition assignment.
+    assert(condition.astNode == BinOpExp(VarExp("x"), LessThanBinOp(), IntLit(3)))
+    // The final read observes x without an extra update after the loop ends.
+    assert(graph.exit.astNode == VarExp("x"))
+    // The first iteration enters the body directly; subsequent iterations follow the same cycle.
+    assertEdges(graph, Set(
+      declaration -> body, body -> conditionWrite, conditionWrite -> condition,
+      condition -> body, condition -> graph.exit
+    ))
+  }
+
   test("calls connect to the function entry and return to their own after-call nodes") {
     val program = Parser.parse("{ def f(x) = x; f(1); f(2) }")
     val cfg = Ast2Cfg(program)

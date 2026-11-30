@@ -420,7 +420,7 @@ object Ir {
           doBranch = true
         )
 
-        (branch :: condbefore, Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
+        (List(branch), Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.CallExp(Ast.VarExp(name), args) =>
         val function = funEnv.getOrElse(
           name,

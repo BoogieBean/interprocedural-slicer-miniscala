@@ -8,6 +8,155 @@ import scala.runtime.stdLibPatches.Predef.assert
 
 
 class Slice2AstTest extends AnyFunSuite {
+  private def assertExecutableSlice(program: Exp, expected: Exp, expectedResult: Interpreter.Val): Unit = {
+    // Slice the complete program backwards from the main expression's final result.
+    val cfg = Ast2Cfg(program)
+    val sdg = Sdg(cfg)
+    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
+    val actual = Slice2Ast(selectedNodes, sdg, program)
+
+    // Keep the required source constructs and effects while removing the explicitly unused code.
+    assert(actual == expected,
+      "Unexpected slice!\nProgram: " + Unparser.unparse(program) +
+        "\nExpected: " + Unparser.unparse(expected) +
+        "\nActual:   " + Unparser.unparse(actual))
+
+    val reparsed = Parser.parse(Unparser.unparse(actual))
+    // Generated source must preserve the reconstructed AST, including short-circuit operators.
+    assert(reparsed == actual, "The emitted source changed the AST")
+
+    val originalResult = Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
+    val slicedResult = Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
+    // Check the fixture's intended result independently of the slicing implementation.
+    assert(originalResult == expectedResult, "Unexpected original result")
+    // Executing the reconstructed source must preserve the original program's result.
+    assert(slicedResult == originalResult, "The slice changed the program's result")
+  }
+
+  test("&& slicing preserves conditional right-hand effects") {
+    // Exercise both skipping and executing the right operand in the same static program shape.
+    for (enabled <- List(false, true)) {
+      val program = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          val unused = 99;
+          var x = 0;
+          var noise = 0;
+          enabled && {
+            noise = 5;
+            x = x + 1;
+            true
+          };
+          x
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          var x = 0;
+          enabled && {
+            x = x + 1;
+            true
+          };
+          x
+        }
+      """)
+
+      // The slice must retain && so the assignment occurs only when enabled is true.
+      assertExecutableSlice(program, expected, Interpreter.IntVal(if (enabled) 1 else 0))
+    }
+  }
+
+  test("|| slicing preserves conditional right-hand effects") {
+    // True skips the right operand; false executes its assignment.
+    for (enabled <- List(false, true)) {
+      val program = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          val unused = 99;
+          var x = 0;
+          var noise = 0;
+          enabled || {
+            noise = 5;
+            x = x + 1;
+            false
+          };
+          x
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          var x = 0;
+          enabled || {
+            x = x + 1;
+            false
+          };
+          x
+        }
+      """)
+
+      // Keep || and its relevant effect, but remove the unrelated declaration and write.
+      assertExecutableSlice(program, expected, Interpreter.IntVal(if (enabled) 0 else 1))
+    }
+  }
+
+  test("while slicing preserves effects on every condition evaluation") {
+    val program = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        var noise = 0;
+        while ({ checks = checks + 1; noise = 7; checks < 3 }) {
+          total = total + checks;
+          noise = 9
+        };
+        total + checks
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        while ({ checks = checks + 1; checks < 3 }) {
+          total = total + checks
+        };
+        total + checks
+      }
+    """)
+
+    // Three condition evaluations and two body executions give checks = 3 and total = 1 + 2.
+    assertExecutableSlice(program, expected, Interpreter.IntVal(6))
+  }
+
+  test("do-while slicing preserves body-first execution and condition effects") {
+    val program = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        var noise = 0;
+        do {
+          total = total + checks + 1;
+          noise = 9
+        } while ({ checks = checks + 1; noise = 7; checks < 3 });
+        total + checks
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        do {
+          total = total + checks + 1
+        } while ({ checks = checks + 1; checks < 3 });
+        total + checks
+      }
+    """)
+
+    // The body runs with checks = 0, 1, and 2, giving total = 6 and final checks = 3.
+    assertExecutableSlice(program, expected, Interpreter.IntVal(9))
+  }
+
   test("combined features preserve the result of a large program") {
     // Exercise every supported AST form, all operators, nested calls, and shadowed names.
     // Unused declarations, a function, and writes are mixed into the live computation.
