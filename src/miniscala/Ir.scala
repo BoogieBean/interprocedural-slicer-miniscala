@@ -326,7 +326,7 @@ object Ir {
 
         val branch = Branch(
           condval.get.code,
-          bodybefore ++ discardedValueSteps(bodyval),
+          bodybefore ++ discardedValueSteps(bodyval) ++ condbefore,
           None,
           doBranch = false
         )
@@ -338,7 +338,7 @@ object Ir {
 
         val branch = Branch(
           condval.get.code,
-          bodybefore ++ discardedValueSteps(bodyval),
+          bodybefore ++ discardedValueSteps(bodyval) ++ condbefore,
           None,
           doBranch = true
         )
