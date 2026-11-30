@@ -161,7 +161,7 @@ object Ast2Cfg {
               addEdge(call.after, continuation)
               call
 
-            case Call(_, _, result, _) => //result is not a variable read
+            case Call(_, _, result, _) => //result is not a variable readd
               throw MiniScalaError("Call result must be a variable", result.pos)
 
             case Return(_, origin, _) =>
