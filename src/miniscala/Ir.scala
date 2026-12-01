@@ -193,6 +193,83 @@ object Ir {
         val assignment = at(Ast.AssignmentExp(env.getOrElse(x, x), value.code), exp)
         (before :+ Simple(assignment, exp),
           Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
+      case Ast.BinOpExp(left, Ast.AndAndBinOp(), right) =>
+        val (leftBefore, leftValue) = expression(left, env, funEnv)
+        val (rightBefore, rightValue) = expression(right, env, funEnv)
+
+        val resultName = fresh("andResult")
+        val result = at(Ast.VarExp(resultName), exp)
+
+        // Store a branch's value in the shared result temporary.
+        def assignResult(value: Exp, source: Exp): Step =
+          Simple(
+            at(Ast.AssignmentExp(resultName, value), source),
+            source,
+            Some(source)
+          )
+
+        val rhs = rightValue.get
+
+        val branch = Branch(
+          condition = leftValue.get.code,
+
+          // Only evaluate the right operand when the left operand is true.
+          thenSteps =
+            rightBefore :+ assignResult(rhs.code, rhs.origin),
+
+          // Otherwise, the result is false without evaluating the right operand.
+          elseSteps = Some(List(
+            assignResult(at(Ast.BoolLit(false), exp), exp)
+          )),
+
+          doBranch = false,
+          origin = exp
+        )
+
+        // Evaluate the left operand, select a branch, then expose its result.
+        (
+          leftBefore ++ List(branch),
+          Some(NormalizedValue(result, exp))
+        )
+      case Ast.BinOpExp(left, Ast.OrOrBinOp(), right) =>
+        val (leftBefore, leftValue) = expression(left, env, funEnv)
+        val (rightBefore, rightValue) = expression(right, env, funEnv)
+
+        val resultName = fresh("orResult")
+        val result = at(Ast.VarExp(resultName), exp)
+
+        // Store a branch's value in the shared result temporary.
+        def assignResult(value: Exp, source: Exp): Step =
+          Simple(
+            at(Ast.AssignmentExp(resultName, value), source),
+            source,
+            Some(source)
+          )
+
+        val rhs = rightValue.get
+
+        val branch = Branch(
+          condition = leftValue.get.code,
+
+          // Left is true: the result is true without evaluating the right operand.
+          thenSteps = List(
+            assignResult(at(Ast.BoolLit(true), exp), exp)
+          ),
+
+          // Left is false: evaluate the right operand and use its result.
+          elseSteps = Some(
+            rightBefore :+ assignResult(rhs.code, rhs.origin)
+          ),
+
+          doBranch = false,
+          origin = exp
+        )
+
+        // Evaluate the left operand, select a branch, then expose its result.
+        (
+          leftBefore ++ List(branch),
+          Some(NormalizedValue(result, exp))
+        )
       case Ast.BinOpExp(left, op, right) =>
         val (leftBefore, leftValue) = expression(left, env, funEnv)
         val (rightBefore, rightValue) = expression(right, env, funEnv)
@@ -204,10 +281,11 @@ object Ir {
 
         val canDelayLeft = leftValue match {
           case Some(NormalizedValue(_: Ast.Literal, _)) => true
-          case Some(NormalizedValue(Ast.VarExp(x), _)) =>
+          //case Some(NormalizedValue(Ast.VarExp(x), _)) =>
             // If the rhs writes to a variable that lhs uses, then we need to execute lhs first.
             // Thus, we wouldn't be able to delay it.
-            !rightBefore.exists(s => writes(s).contains(x))
+            // The line below does not support if a function call changes what the left variable uses.
+            //!rightBefore.exists(s => writes(s).contains(x))
           case _ => false
         }
         if (rightBefore.nonEmpty && !canDelayLeft) {
@@ -325,7 +403,7 @@ object Ir {
 
         val branch = Branch(
           condval.get.code,
-          bodybefore ++ discardedValueSteps(bodyval),
+          bodybefore ++ discardedValueSteps(bodyval) ++ condbefore,
           None,
           doBranch = false
         )
@@ -337,12 +415,12 @@ object Ir {
 
         val branch = Branch(
           condval.get.code,
-          bodybefore ++ discardedValueSteps(bodyval),
+          bodybefore ++ discardedValueSteps(bodyval) ++ condbefore,
           None,
           doBranch = true
         )
 
-        (branch :: condbefore, Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
+        (List(branch), Some(NormalizedValue(at(Ast.TupleExp(Nil), exp), exp)))
       case Ast.CallExp(Ast.VarExp(name), args) =>
         val function = funEnv.getOrElse(
           name,

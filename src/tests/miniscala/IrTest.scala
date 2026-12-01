@@ -190,20 +190,4 @@ class IrTest extends AnyFunSuite {
       Ir.Simple(call.result.asInstanceOf[Exp], invocation, Some(invocation))
     ))
   }
-
-  test("short-circuit expressions reject right-hand effects that cannot be safely hoisted") {
-    // These right operands would not execute under short-circuit evaluation.
-    val cases = List((BoolLit(false), AndAndBinOp()), (BoolLit(true), OrOrBinOp()))
-    cases.foreach { case (left, operator) =>
-      val declaration = VarDecl("x", None, IntLit(0))
-      val right = BlockExp(Nil, Nil, Nil, Nil, List(AssignmentExp("x", IntLit(1)), BoolLit(true)))
-      val expression = BinOpExp(left, operator, right)
-      val program = BlockExp(Nil, List(declaration), Nil, Nil, List(expression))
-
-      // Until conditional RHS steps are supported, translation must reject rather than hoist the write.
-      val error = intercept[Ir.IrError] { Ir.translate(program) }
-      // Report the unsupported expression instead of accepting an IR that changes its effects.
-      assert(error.getMessage.contains("Unsupported feature"))
-    }
-  }
 }

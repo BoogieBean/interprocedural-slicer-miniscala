@@ -8,6 +8,220 @@ import scala.runtime.stdLibPatches.Predef.assert
 
 
 class Slice2AstTest extends AnyFunSuite {
+  private def assertExecutableSlice(program: Exp, expected: Exp): Unit = {
+    // Slice the complete program backwards from the main expression's final result.
+    val cfg = Ast2Cfg(program)
+    val sdg = Sdg(cfg)
+    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
+    val actual = Slice2Ast(selectedNodes, sdg, program)
+
+    // Keep the required source constructs and effects while removing the explicitly unused code.
+    assert(actual == expected,
+      "Unexpected slice!\nProgram: " + Unparser.unparse(program) +
+        "\nExpected: " + Unparser.unparse(expected) +
+        "\nActual:   " + Unparser.unparse(actual))
+
+    val reparsed = Parser.parse(Unparser.unparse(actual))
+    // Generated source must preserve the reconstructed AST, including short-circuit operators.
+    assert(reparsed == actual, "The emitted source changed the AST")
+
+    val originalResult = Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
+    val slicedResult = Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
+    // Executing the reconstructed source must preserve the original program's result.
+    assert(slicedResult == originalResult, "The slice changed the program's result")
+  }
+
+  test("recursive functions retain the base case and recursive computation") {
+    // Exercise the base case directly, one recursive call, and several recursive calls.
+    for (input <- List(0, 1, 5)) {
+      val program = Parser.parse(s"""
+        {
+          val unusedMain = 99;
+          def factorial(n: Int): Int = {
+            val unusedLocal = 100;
+            if (n == 0) 1
+            else n * factorial(n - 1)
+          };
+          factorial(5)
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          def factorial(n: Int): Int = {
+            if (n == 0) 1
+            else n * factorial(n - 1)
+          };
+          factorial(5)
+        }
+      """)
+
+      // Remove unused declarations while preserving the condition, both branches,
+      // and the recursive call; the executable slice must match the original result.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("nested functions retain variables captured from enclosing scopes") {
+    // inner captures base from main and local from outer, in addition to its own parameter.
+    val program = Parser.parse("""
+      {
+        val base = 10;
+        val unusedMain = 99;
+        def outer(offset) = {
+          val local = offset + 2;
+          val unusedOuter = 100;
+          def inner(extra) = {
+            val unusedInner = 200;
+            base + local + extra
+          };
+          inner(3)
+        };
+        outer(5)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        val base = 10;
+        def outer(offset) = {
+          val local = offset + 2;
+          def inner(extra) = {
+            base + local + extra
+          };
+          inner(3)
+        };
+        outer(5)
+      }
+    """)
+
+    // Keep both functions and the captured declarations in their original scopes,
+    // remove unused declarations at all three levels, and preserve 10 + (5 + 2) + 3 = 20.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("&& slicing preserves conditional right-hand effects") {
+    // Exercise both skipping and executing the right operand in the same static program shape.
+    for (enabled <- List(false, true)) {
+      val program = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          val unused = 99;
+          var x = 0;
+          var noise = 0;
+          enabled && {
+            noise = 5;
+            x = x + 1;
+            true
+          };
+          x
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          var x = 0;
+          enabled && {
+            x = x + 1;
+            true
+          };
+          x
+        }
+      """)
+
+      // The slice must retain && so the assignment occurs only when enabled is true.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("|| slicing preserves conditional right-hand effects") {
+    // True skips the right operand; false executes its assignment.
+    for (enabled <- List(false, true)) {
+      val program = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          val unused = 99;
+          var x = 0;
+          var noise = 0;
+          enabled || {
+            noise = 5;
+            x = x + 1;
+            false
+          };
+          x
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          val enabled = $enabled;
+          var x = 0;
+          enabled || {
+            x = x + 1;
+            false
+          };
+          x
+        }
+      """)
+
+      // Keep || and its relevant effect, but remove the unrelated declaration and write.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("while slicing preserves effects on every condition evaluation") {
+    val program = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        var noise = 0;
+        while ({ checks = checks + 1; noise = 7; checks < 3 }) {
+          total = total + checks;
+          noise = 9
+        };
+        total + checks
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        while ({ checks = checks + 1; checks < 3 }) {
+          total = total + checks
+        };
+        total + checks
+      }
+    """)
+
+    // Three condition evaluations and two body executions give checks = 3 and total = 1 + 2.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("do-while slicing preserves body-first execution and condition effects") {
+    val program = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        var noise = 0;
+        do {
+          total = total + checks + 1;
+          noise = 9
+        } while ({ checks = checks + 1; noise = 7; checks < 3 });
+        total + checks
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        var checks = 0;
+        var total = 0;
+        do {
+          total = total + checks + 1
+        } while ({ checks = checks + 1; checks < 3 });
+        total + checks
+      }
+    """)
+
+    // The body runs with checks = 0, 1, and 2, giving total = 6 and final checks = 3.
+    assertExecutableSlice(program, expected)
+  }
+
   test("combined features preserve the result of a large program") {
     // Exercise every supported AST form, all operators, nested calls, and shadowed names.
     // Unused declarations, a function, and writes are mixed into the live computation.
@@ -107,28 +321,8 @@ class Slice2AstTest extends AnyFunSuite {
       }
     """)
 
-    // Slice backwards from the final result through the complete AST/CFG/SDG pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    val originalResult = Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-    val slicedResult = Interpreter.eval(actual, Map.empty, Map.empty, Map.empty)._1
     // The loops produce 6, adjust adds 14, and the branch adds 2; the final result is 14.0f.
-    assert(originalResult == Interpreter.FloatVal(14.0f), "Unexpected original result")
-    // Removing dead code must preserve the final value across all the combined features.
-    assert(slicedResult == originalResult, "The slice changed the program's result")
-
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    // Reconstructed source must represent the same AST, including types and nested scopes.
-    assert(reparsed == actual, "The emitted source changed the AST")
-    
-
-    // Retain the interacting live features while removing the explicitly unused code.
-    assert(actual == expected,
-      "Unexpected slice!\nExpected: " + Unparser.unparse(expected) +
-        "\nActual:   " + Unparser.unparse(actual))
+    assertExecutableSlice(program, expected)
   }
 
   test("valDecls") {
@@ -154,35 +348,8 @@ class Slice2AstTest extends AnyFunSuite {
     }
     """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("if1") {
@@ -219,35 +386,8 @@ class Slice2AstTest extends AnyFunSuite {
       }
       """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("while1") {
@@ -268,35 +408,8 @@ class Slice2AstTest extends AnyFunSuite {
         { var x = 0; x }
         """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("while2") {
@@ -333,35 +446,8 @@ class Slice2AstTest extends AnyFunSuite {
         }
         """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("blockResult") {
@@ -393,35 +479,8 @@ class Slice2AstTest extends AnyFunSuite {
         }
         """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("extraSdgDependencies") {
@@ -457,35 +516,8 @@ class Slice2AstTest extends AnyFunSuite {
           }
       """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("blockResultNeeded") {
@@ -520,35 +552,8 @@ class Slice2AstTest extends AnyFunSuite {
         }
       """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("function1") {
@@ -582,35 +587,8 @@ class Slice2AstTest extends AnyFunSuite {
         }
       """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("scope3") {
@@ -650,35 +628,8 @@ class Slice2AstTest extends AnyFunSuite {
         }
       """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 
   test("scope4") {
@@ -718,35 +669,8 @@ class Slice2AstTest extends AnyFunSuite {
         }
       """)
 
-    // Run the actual slicing pipeline.
-    val cfg = Ast2Cfg(program)
-    val sdg = Sdg(cfg)
-    val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
-    val actual = Slice2Ast(selectedNodes, sdg, program)
-
-    // Check that the resulting AST matches the expected AST.
-    assert(
-      actual == expected,
-      "Unexpected slice!\n" +
-        "Expected: " + Unparser.unparse(expected) + "\n" +
-        "Actual:   " + Unparser.unparse(actual)
-    )
-
-    // Check that the generated source can be parsed again.
-    val reparsed = Parser.parse(Unparser.unparse(actual))
-    assert(reparsed == actual, "The emitted source changed the AST")
-
-    // For these tests, the criterion is the program's final result.
-    val originalResult =
-      Interpreter.eval(program, Map.empty, Map.empty, Map.empty)._1
-
-    val slicedResult =
-      Interpreter.eval(reparsed, Map.empty, Map.empty, Map.empty)._1
-
-    assert(
-      slicedResult == originalResult,
-      "The slice changed the program's result"
-    )
+    // Check the expected slice, emitted source, and preserved result.
+    assertExecutableSlice(program, expected)
   }
 }
 

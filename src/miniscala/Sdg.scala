@@ -234,7 +234,7 @@ object Sdg {
                     tempSucc = tempSucc.updated(e.from, tempSucc.getOrElse(e.from, Set.empty[Edge]) + e)
                   )
                   val existsPath = bfs(formalIn, cfg.functions(call.function).exit, tempSucc)
-                  if (existsPath) addEdge(SummaryEdge(in, call.after))
+                  if (existsPath) addEdge(SummaryEdge(actualIn, call.after))
                 }
               case _ =>
             }

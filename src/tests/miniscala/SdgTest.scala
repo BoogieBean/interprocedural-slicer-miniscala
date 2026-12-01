@@ -103,16 +103,35 @@ class SdgTest extends AnyFunSuite {
   test("summary edges connect only result-relevant inputs to each call's output") {
     val (cfg, sdg, calls) = callsFixture()
     val body = cfg.funBodies(calls.head.function)
-    val usedInput = sdg.nodes.collectFirst {
+
+    // Find the formal parameter x, whose value determines the result.
+    val usedFormalInput = sdg.nodes.collectFirst {
       case node: Sdg.InNode
         if node.origin == body.origin &&
-          node.astNode.asInstanceOf[AssignmentExp].x == body.parameters.head => node
+          node.astNode.asInstanceOf[AssignmentExp].x == body.parameters.head =>
+        node
     }.get
-    val summaryEdges = edges(sdg).collect { case edge: Sdg.SummaryEdge => (edge.from, edge.to) }
 
-    // This SDG represents summaries from formal inputs to after-call nodes.
-    // Only x influences the return value; the unused parameter must have no summary edge.
-    assert(summaryEdges == calls.map(call => (usedInput: Node, call.after: Node)).toSet)
+    val allEdges = edges(sdg)
+    val summaryEdges = allEdges.collect {
+      case edge: Sdg.SummaryEdge => (edge.from, edge.to)
+    }
+
+    val expectedEdges = calls.map { call =>
+      // Find this call's actual input connected to the used formal parameter.
+      val actualInput = allEdges.collectFirst {
+        case edge: Sdg.CallEdge
+          if (edge.to eq usedFormalInput) &&
+            (edge.from.origin eq call.origin) =>
+          edge.from
+      }.get
+
+      (actualInput, call.after: Node)
+    }.toSet
+
+    // Each summary stays within its own call site.
+    // The exact set also excludes summaries for the unused parameter.
+    assert(summaryEdges == expectedEdges)
   }
 
   test("return edges connect the function exit to each call site's after-call node") {
