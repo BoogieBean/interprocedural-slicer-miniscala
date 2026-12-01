@@ -77,12 +77,16 @@ object Pdg {
    * @return a set of all vars referenced in v
    */
   def references(v: Node): Set[Id] =
-    v.astNode match {
-      case Ast.AssignmentExp(_, rhs) => freeVars(rhs)
-      case exp: Ast.Exp => freeVars(exp)
-      case decl: Ast.Decl => freeVars(decl)
-      case _ => Set.empty[Id]
+    v match {
+      case afterCallNode: AfterCallNode => Set.empty
+      case _ => v.astNode match {
+        case Ast.AssignmentExp(_, rhs) => freeVars(rhs)
+        case exp: Ast.Exp => freeVars(exp)
+        case decl: Ast.Decl => freeVars(decl)
+        case _ => Set.empty[Id]
+      }
     }
+    
 
   def declarationTo(u: Node, nodes: List[Node]): Set[Node] =
     u.astNode match {

@@ -63,7 +63,7 @@ object Main {
           // val slicedProgram = SourceSlice.toProgram(cfg, pdg, slice)
           // println(Unparser.unparse(slicedProgram))
 
-           pdg.nodes.filter(slice.contains).foreach { node =>
+           slice.foreach { node =>
             println(s"${node.astNode.pos}  ${node.astNode}")
           }
         }
@@ -79,7 +79,7 @@ object Main {
           val sdg = Sdg(Ast2Cfg(program))
           val slice = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
 
-          sdg.nodes.filter(slice.contains).foreach { node =>
+          slice.foreach { node =>
             println(s"${node.astNode.pos}  ${node.astNode}")
           }
 

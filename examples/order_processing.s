@@ -79,5 +79,5 @@
 
   // Select a different final expression to explore another backward slice:
   // totalRevenue, totalPostage, totalPoints, heavyParcels, or auditChecksum.
-  heavyParcels
+  totalPoints
 }
