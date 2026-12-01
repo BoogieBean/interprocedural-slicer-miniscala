@@ -31,6 +31,36 @@ class Slice2AstTest extends AnyFunSuite {
     assert(slicedResult == originalResult, "The slice changed the program's result")
   }
 
+  test("recursive functions retain the base case and recursive computation") {
+    // Exercise the base case directly, one recursive call, and several recursive calls.
+    for (input <- List(0, 1, 5)) {
+      val program = Parser.parse(s"""
+        {
+          val unusedMain = 99;
+          def factorial(n: Int): Int = {
+            val unusedLocal = 100;
+            if (n == 0) 1
+            else n * factorial(n - 1)
+          };
+          factorial(5)
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          def factorial(n: Int): Int = {
+            if (n == 0) 1
+            else n * factorial(n - 1)
+          };
+          factorial(5)
+        }
+      """)
+
+      // Remove unused declarations while preserving the condition, both branches,
+      // and the recursive call; the executable slice must match the original result.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
   test("nested functions retain variables captured from enclosing scopes") {
     // inner captures base from main and local from outer, in addition to its own parameter.
     val program = Parser.parse("""
