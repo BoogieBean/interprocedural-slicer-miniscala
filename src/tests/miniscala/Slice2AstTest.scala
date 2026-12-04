@@ -98,6 +98,328 @@ class Slice2AstTest extends AnyFunSuite {
     assertExecutableSlice(program, expected)
   }
 
+  test("tail-recursive slicing preserves the accumulator and removes unused declarations") {
+    for (count <- List(0, 4)) {
+      val program = Parser.parse(s"""
+        {
+          val unusedMain = 99;
+          def accumulate(n: Int, total: Int): Int = {
+            val unusedLocal = 100;
+            if (n <= 0) total else accumulate(n - 1, total + n)
+          };
+          accumulate($count, 10)
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          def accumulate(n: Int, total: Int): Int = {
+            if (n <= 0) total else accumulate(n - 1, total + n)
+          };
+          accumulate($count, 10)
+        }
+      """)
+
+      // Preserve the initial accumulator at the base case and all updates during recursion.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("two recursive calls in one expression retain both result computations") {
+    for (input <- List(0, 1, 6)) {
+      val program = Parser.parse(s"""
+        {
+          val unusedMain = 99;
+          def fibonacci(n: Int): Int = {
+            val unusedLocal = n + 100;
+            if (n <= 1) n else fibonacci(n - 1) + fibonacci(n - 2)
+          };
+          fibonacci($input)
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          def fibonacci(n: Int): Int = {
+            if (n <= 1) n else fibonacci(n - 1) + fibonacci(n - 2)
+          };
+          fibonacci($input)
+        }
+      """)
+
+      // Both recursive results must survive reconstruction; only the unused declarations disappear.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("mutually recursive slicing retains both functions and their base cases") {
+    for (input <- List(0, 5, 6)) {
+      val program = Parser.parse(s"""
+        {
+          val unusedMain = 99;
+          def even(n: Int): Boolean = {
+            val unusedEven = 100;
+            if (n == 0) true else odd(n - 1)
+          };
+          def odd(n: Int): Boolean = {
+            val unusedOdd = 200;
+            if (n == 0) false else even(n - 1)
+          };
+          even($input)
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          def even(n: Int): Boolean = {
+            if (n == 0) true else odd(n - 1)
+          };
+          def odd(n: Int): Boolean = {
+            if (n == 0) false else even(n - 1)
+          };
+          even($input)
+        }
+      """)
+
+      // The static slice keeps the complete call cycle and preserves both Boolean outcomes.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("recursive argument swapping retains values returned by later invocations") {
+    for (depth <- List(0, 1, 2, 3)) {
+      val program = Parser.parse(s"""
+        {
+          val firstValue = 10;
+          val secondValue = 20;
+          val unusedMain = 99;
+          def rotate(n: Int, first: Int, second: Int): Int = {
+            val unusedLocal = 100;
+            if (n <= 0) first else rotate(n - 1, second, first)
+          };
+          rotate($depth, firstValue, secondValue)
+        }
+      """)
+      val expected = Parser.parse(s"""
+        {
+          val firstValue = 10;
+          val secondValue = 20;
+          def rotate(n: Int, first: Int, second: Int): Int = {
+            if (n <= 0) first else rotate(n - 1, second, first)
+          };
+          rotate($depth, firstValue, secondValue)
+        }
+      """)
+
+      // Keep both argument values because either can become the returned first parameter.
+      assertExecutableSlice(program, expected)
+    }
+  }
+
+  test("a nested recursive function retains a value captured from its enclosing function") {
+    val program = Parser.parse("""
+      {
+        val unusedMain = 99;
+        def outer(offset: Int, count: Int): Int = {
+          val base = offset + 1;
+          val unusedOuter = 100;
+          def repeat(n: Int): Int = {
+            val unusedInner = 200;
+            if (n <= 0) base else base + repeat(n - 1)
+          };
+          repeat(count)
+        };
+        outer(3, 2)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        def outer(offset: Int, count: Int): Int = {
+          val base = offset + 1;
+          def repeat(n: Int): Int = {
+            if (n <= 0) base else base + repeat(n - 1)
+          };
+          repeat(count)
+        };
+        outer(3, 2)
+      }
+    """)
+
+    // Preserve the captured base through every recursive invocation and remove unused locals.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("three nested function scopes preserve reordered arguments and remove local noise") {
+    val program = Parser.parse("""
+      {
+        val unusedMain = 99;
+        def outer(a: Int, b: Int): Int = {
+          val unusedOuter = 100;
+          def middle(p: Int, q: Int): Int = {
+            val unusedMiddle = 200;
+            def leaf(first: Int, selected: Int): Int = {
+              val unusedLeaf = 300;
+              selected
+            };
+            leaf(q, p)
+          };
+          middle(b, a)
+        };
+        outer(10, 20)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        def outer(a: Int, b: Int): Int = {
+          def middle(p: Int, q: Int): Int = {
+            def leaf(first: Int, selected: Int): Int = {
+              selected
+            };
+            leaf(q, p)
+          };
+          middle(b, a)
+        };
+        outer(10, 20)
+      }
+    """)
+
+    // Keep lexical nesting and argument order while removing unused declarations at every level.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("a helper-call slice preserves executable arguments even when one parameter is unused") {
+    val program = Parser.parse("""
+      {
+        val left = 10;
+        val right = 20;
+        val unusedMain = 99;
+        def first(selected: Int, ignored: Int): Int = {
+          val unusedHelper = 100;
+          selected
+        };
+        def wrapper(x: Int, y: Int): Int = {
+          val unusedWrapper = 200;
+          first(y, x)
+        };
+        wrapper(left, right)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        val left = 10;
+        val right = 20;
+        def first(selected: Int, ignored: Int): Int = {
+          selected
+        };
+        def wrapper(x: Int, y: Int): Int = {
+          first(y, x)
+        };
+        wrapper(left, right)
+      }
+    """)
+
+    // Keep both supplied arguments and their declarations because reconstruction preserves call arity.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("calls used as arguments retain both evaluations and the selected nested result") {
+    val program = Parser.parse("""
+      {
+        val x = 10;
+        val y = 20;
+        val unusedMain = 99;
+        def identity(value: Int): Int = {
+          val unusedIdentity = 100;
+          value
+        };
+        def first(selected: Int, ignored: Int): Int = selected;
+        def outer(a: Int, b: Int): Int = {
+          val unusedOuter = 200;
+          first(identity(a), identity(b))
+        };
+        outer(x, y)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        val x = 10;
+        val y = 20;
+        def identity(value: Int): Int = {
+          value
+        };
+        def first(selected: Int, ignored: Int): Int = selected;
+        def outer(a: Int, b: Int): Int = {
+          first(identity(a), identity(b))
+        };
+        outer(x, y)
+      }
+    """)
+
+    // Reconstruct nested source calls rather than exposing their argument and result temporaries.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("an unused invocation of a shared pure function is removed with its argument declaration") {
+    val program = Parser.parse("""
+      {
+        val discarded = 99;
+        val useful = 10;
+        def twice(value: Int): Int = {
+          val unusedLocal = 100;
+          value * 2
+        };
+        twice(discarded);
+        twice(useful)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        val useful = 10;
+        def twice(value: Int): Int = {
+          value * 2
+        };
+        twice(useful)
+      }
+    """)
+
+    // Sharing a function body must not retain an unrelated invocation or its argument computation.
+    assertExecutableSlice(program, expected)
+  }
+
+  test("a nested function's captured write survives when its Unit result is discarded") {
+    val program = Parser.parse("""
+      {
+        val unusedMain = 99;
+        def outer(seed: Int): Int = {
+          val unusedOuter = 100;
+          var total = seed;
+          def add(delta: Int): Unit = {
+            val unusedInner = 200;
+            total = total + delta;
+            ()
+          };
+          add(3);
+          total
+        };
+        outer(4)
+      }
+    """)
+    val expected = Parser.parse("""
+      {
+        def outer(seed: Int): Int = {
+          var total = seed;
+          def add(delta: Int): Unit = {
+            total = total + delta;
+            ()
+          };
+          add(3);
+          total
+        };
+        outer(4)
+      }
+    """)
+
+    // Retain the nested call for its effect on total, even though its returned Unit is unused.
+    assertExecutableSlice(program, expected)
+  }
+
   test("&& slicing preserves conditional right-hand effects") {
     // Exercise both skipping and executing the right operand in the same static program shape.
     for (enabled <- List(false, true)) {
