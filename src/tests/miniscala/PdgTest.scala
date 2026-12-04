@@ -1,7 +1,7 @@
 package miniscala
 
 import miniscala.Ast.*
-import miniscala.Ast2Cfg.{CallNode, Graph, Node}
+import miniscala.Cfg.{CallNode, Graph, Node}
 import miniscala.parser.Parser
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -21,7 +21,7 @@ class PdgTest extends AnyFunSuite {
 
   test("data edges connect reaching definitions to reads and stop at reassignment") {
     val program = Parser.parse("{ var x = 1; x; x = 2; x }")
-    val cfg = Ast2Cfg(program).main
+    val cfg = Cfg(program).main
     val pdg = Pdg(cfg)
     val declaration = cfg.nodes.head
     val reads = cfg.nodes.filter(_.astNode == VarExp("x"))
@@ -44,7 +44,7 @@ class PdgTest extends AnyFunSuite {
     val no = AssignmentExp("x", IntLit(2))
     val result = VarExp("x")
     // Build the branch directly so the test focuses on PDG edges rather than IR temporaries.
-    val cfg = Ast2Cfg.makeGraph(result, List(
+    val cfg = Cfg.makeGraph(result, List(
       Ir.Branch(condition, List(Ir.Simple(yes, yes)),
         Some(List(Ir.Simple(no, no))), doBranch = false),
       Ir.Simple(result, result)
@@ -69,7 +69,7 @@ class PdgTest extends AnyFunSuite {
     val condition = VarExp("condition")
     val body = IntLit(1)
     val result = IntLit(2)
-    val cfg = Ast2Cfg.makeGraph(result, List(
+    val cfg = Cfg.makeGraph(result, List(
       Ir.Branch(condition, List(Ir.Simple(body, body)), None, doBranch = false),
       Ir.Simple(result, result)
     ))
@@ -87,7 +87,7 @@ class PdgTest extends AnyFunSuite {
 
   test("declaration edges connect mutable declarations to every assignment of that variable") {
     val program = Parser.parse("{ val unused = 3; var x = 0; var y = 0; x = 1; x = 2; y = 4; x }")
-    val cfg = Ast2Cfg(program).main
+    val cfg = Cfg(program).main
     val pdg = Pdg(cfg)
     val xDeclaration = cfg.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
     val yDeclaration = cfg.nodes.find(_.astNode == VarDecl("y", None, IntLit(0))).get
@@ -110,7 +110,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("a literal-only program has no dependencies and slices to its single node") {
-    val cfg = Ast2Cfg(Parser.parse("42")).main
+    val cfg = Cfg(Parser.parse("42")).main
     val pdg = Pdg(cfg)
 
     assert(pdg.nodes == List(cfg.exit))
@@ -121,7 +121,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("a definition before an if reaches the join when only one branch overwrites it") {
-    val cfg = Ast2Cfg(Parser.parse(
+    val cfg = Cfg(Parser.parse(
       "{ val enabled = true; var x = 0; if (enabled) { x = 1 } else (); x }"
     )).main
     val pdg = Pdg(cfg)
@@ -136,7 +136,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("an unconditional overwrite after an if removes both branch values from the slice") {
-    val cfg = Ast2Cfg(Parser.parse(
+    val cfg = Cfg(Parser.parse(
       "{ val enabled = true; var x = 0; if (enabled) { x = 1 } else { x = 2 }; x = 3; x }"
     )).main
     val pdg = Pdg(cfg)
@@ -149,7 +149,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("while preserves the zero-iteration value and the update's loop-carried dependencies") {
-    val cfg = Ast2Cfg(Parser.parse("{ var x = 0; while (x < 3) { x = x + 1 }; x }")).main
+    val cfg = Cfg(Parser.parse("{ var x = 0; while (x < 3) { x = x + 1 }; x }")).main
     val pdg = Pdg(cfg)
     val initial = node(cfg, VarDecl("x", None, IntLit(0)))
     val condition = node(cfg, BinOpExp(VarExp("x"), LessThanBinOp(), IntLit(3)))
@@ -165,7 +165,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("a do-while overwrite kills the initial value because the body executes at least once") {
-    val cfg = Ast2Cfg(Parser.parse("{ var x = 0; do { x = 7 } while (x < 3); x }")).main
+    val cfg = Cfg(Parser.parse("{ var x = 0; do { x = 7 } while (x < 3); x }")).main
     val pdg = Pdg(cfg)
     val initial = node(cfg, VarDecl("x", None, IntLit(0)))
     val write = node(cfg, AssignmentExp("x", IntLit(7)))
@@ -184,7 +184,7 @@ class PdgTest extends AnyFunSuite {
     val result = VarExp("x")
     val inner = Ir.Branch(VarExp("inner"), List(Ir.Simple(first, first)),
       Some(List(Ir.Simple(second, second))), doBranch = false)
-    val cfg = Ast2Cfg.makeGraph(result, List(
+    val cfg = Cfg.makeGraph(result, List(
       Ir.Branch(VarExp("outer"), List(inner),
         Some(List(Ir.Simple(third, third))), doBranch = false),
       Ir.Simple(result, result)
@@ -204,7 +204,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("shadowed mutable variables do not share data or declaration dependencies") {
-    val cfg = Ast2Cfg(Parser.parse("{ var x = 1; { var x = 2; x = 3; x }; x }")).main
+    val cfg = Cfg(Parser.parse("{ var x = 1; { var x = 2; x = 3; x }; x }")).main
     val pdg = Pdg(cfg)
     val outer = node(cfg, VarDecl("x", None, IntLit(1)))
     val innerDeclarations = cfg.nodes.filter(_.astNode match {
@@ -227,7 +227,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("slicing a reassignment keeps the declaration and its initializer dependencies") {
-    val cfg = Ast2Cfg(Parser.parse(
+    val cfg = Cfg(Parser.parse(
       "{ val seed = 99; val unrelated = 10; var x = seed; x = 4; x }"
     )).main
     val pdg = Pdg(cfg)
@@ -241,7 +241,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("a saved binary operand depends on the value before the other operand overwrites it") {
-    val cfg = Ast2Cfg(Parser.parse("{ var x = 1; x + { x = 2; x } }")).main
+    val cfg = Cfg(Parser.parse("{ var x = 1; x + { x = 2; x } }")).main
     val pdg = Pdg(cfg)
     val initial = node(cfg, VarDecl("x", None, IntLit(1)))
     val write = node(cfg, AssignmentExp("x", IntLit(2)))
@@ -259,7 +259,7 @@ class PdgTest extends AnyFunSuite {
 
   for (operator <- List("&&", "||")) {
     test(s"$operator makes right-hand writes control dependent and preserves the skipped-path value") {
-      val cfg = Ast2Cfg(Parser.parse(
+      val cfg = Cfg(Parser.parse(
         s"{ val enabled = true; var x = 0; enabled $operator { x = 1; false }; x }"
       )).main
       val pdg = Pdg(cfg)
@@ -277,7 +277,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("each call result is defined by its own after-call node and reaches only its own binding") {
-    val cfg = Ast2Cfg(Parser.parse(
+    val cfg = Cfg(Parser.parse(
       "{ def identity(p: Int): Int = p; { val first = identity(1); val second = identity(2); first + second } }"
     )).main
     val pdg = Pdg(cfg)
@@ -299,7 +299,7 @@ class PdgTest extends AnyFunSuite {
 
   test("after-call source metadata must not make the result binding read the arguments again") {
     val call = new CallNode(new Ir.FunctionId("identity"), List(VarExp("argument")),
-      VarExp("result"), Ast.getDummy, 0)
+      VarExp("result"), Ast.getDummy)
 
     assert(Pdg.references(call).contains("argument"))
     // The CallExp on the after-call node provides source metadata; argument evaluation is over.
@@ -308,7 +308,7 @@ class PdgTest extends AnyFunSuite {
   }
 
   test("slicing an intermediate read excludes later writes and unrelated computations") {
-    val cfg = Ast2Cfg(Parser.parse(
+    val cfg = Cfg(Parser.parse(
       "{ val seed = 5; var x = seed; var noise = 0; x = x + 1; x; noise = 9; x = 20; x }"
     )).main
     val pdg = Pdg(cfg)
@@ -327,7 +327,7 @@ class PdgTest extends AnyFunSuite {
     val yes = IntLit(10)
     val no = IntLit(20)
     val result = IntLit(30)
-    val cfg = Ast2Cfg.makeGraph(result, List(
+    val cfg = Cfg.makeGraph(result, List(
       Ir.Branch(VarExp("condition"), List(Ir.Simple(yes, yes)),
         Some(List(Ir.Simple(no, no))), doBranch = false),
       Ir.Simple(result, result)
@@ -346,7 +346,7 @@ class PdgTest extends AnyFunSuite {
   test("loop postdominators converge without treating the optional body as mandatory") {
     val body = IntLit(1)
     val result = IntLit(2)
-    val cfg = Ast2Cfg.makeGraph(result, List(
+    val cfg = Cfg.makeGraph(result, List(
       Ir.Branch(VarExp("again"), List(Ir.Simple(body, body)), None, doBranch = false),
       Ir.Simple(result, result)
     ))

@@ -1,7 +1,7 @@
 package miniscala
 
 import miniscala.Ast.*
-import miniscala.Ast2Cfg.*
+import miniscala.Cfg.*
 import miniscala.parser.Parser
 import org.scalatest.funsuite.AnyFunSuite
 
@@ -19,7 +19,7 @@ class Ast2CfgTest extends AnyFunSuite {
 
   test("statements execute in order and the final result is the exit") {
     val program = Parser.parse("{ val x = 1; var y = 2; y = x; y }")
-    val cfg = Ast2Cfg(program)
+    val cfg = Cfg(program)
     val graph = cfg.main
 
     // Declarations, the assignment, and expression results retain their execution order.
@@ -57,7 +57,7 @@ class Ast2CfgTest extends AnyFunSuite {
         x
       }
     """)
-    val graph = Ast2Cfg(program).main
+    val graph = Cfg(program).main
 
     // Inner declarations and discarded results execute before x receives the block's final value.
     assert(graph.nodes.map(_.astNode) == List(
@@ -82,7 +82,7 @@ class Ast2CfgTest extends AnyFunSuite {
     val yes = IntLit(1)
     val no = IntLit(2)
     val result = IntLit(3)
-    val graph = Ast2Cfg.makeGraph(result, List(
+    val graph = Cfg.makeGraph(result, List(
       Ir.Branch(condition, List(Ir.Simple(yes, yes)),
         Some(List(Ir.Simple(no, no))), doBranch = false),
       Ir.Simple(result, result)
@@ -110,7 +110,7 @@ class Ast2CfgTest extends AnyFunSuite {
     val condition = VarExp("condition")
     val body = IntLit(1)
     val result = IntLit(2)
-    val graph = Ast2Cfg.makeGraph(result, List(
+    val graph = Cfg.makeGraph(result, List(
       Ir.Branch(condition, List(Ir.Simple(body, body)), None, doBranch = false),
       Ir.Simple(result, result)
     ))
@@ -133,7 +133,7 @@ class Ast2CfgTest extends AnyFunSuite {
     val condition = VarExp("condition")
     val body = IntLit(1)
     val result = IntLit(2)
-    val graph = Ast2Cfg.makeGraph(result, List(
+    val graph = Cfg.makeGraph(result, List(
       Ir.Branch(condition, List(Ir.Simple(body, body)), None, doBranch = true),
       Ir.Simple(result, result)
     ))
@@ -154,7 +154,7 @@ class Ast2CfgTest extends AnyFunSuite {
 
   test("&& evaluates right-hand effects only on the true branch") {
     val program = Parser.parse("{ val enabled = true; var x = 0; enabled && { x = 1; true } }")
-    val graph = Ast2Cfg(program).main
+    val graph = Cfg(program).main
     val enabled = graph.nodes.find(_.astNode == ValDecl("enabled", None, BoolLit(true))).get
     val x = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
     val write = graph.nodes.find(_.astNode == AssignmentExp("x", IntLit(1))).get
@@ -181,7 +181,7 @@ class Ast2CfgTest extends AnyFunSuite {
 
   test("|| evaluates right-hand effects only on the false branch") {
     val program = Parser.parse("{ val enabled = false; var x = 0; enabled || { x = 1; false } }")
-    val graph = Ast2Cfg(program).main
+    val graph = Cfg(program).main
     val enabled = graph.nodes.find(_.astNode == ValDecl("enabled", None, BoolLit(false))).get
     val x = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
     val write = graph.nodes.find(_.astNode == AssignmentExp("x", IntLit(1))).get
@@ -208,7 +208,7 @@ class Ast2CfgTest extends AnyFunSuite {
 
   test("while evaluates condition effects before the first check and after every body execution") {
     val program = Parser.parse("{ var x = 0; while ({ x = x + 1; x < 3 }) { x = x + 10 }; x }")
-    val graph = Ast2Cfg(program).main
+    val graph = Cfg(program).main
     val declaration = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
     val body = graph.nodes.find(
       _.astNode == AssignmentExp("x", BinOpExp(VarExp("x"), PlusBinOp(), IntLit(10)))
@@ -242,7 +242,7 @@ class Ast2CfgTest extends AnyFunSuite {
 
   test("do-while evaluates condition effects after the body without repeating them on exit") {
     val program = Parser.parse("{ var x = 0; do { x = x + 10 } while ({ x = x + 1; x < 3 }); x }")
-    val graph = Ast2Cfg(program).main
+    val graph = Cfg(program).main
     val declaration = graph.nodes.find(_.astNode == VarDecl("x", None, IntLit(0))).get
     val body = graph.nodes.find(
       _.astNode == AssignmentExp("x", BinOpExp(VarExp("x"), PlusBinOp(), IntLit(10)))
@@ -275,7 +275,7 @@ class Ast2CfgTest extends AnyFunSuite {
 
   test("calls connect to the function entry and return to their own after-call nodes") {
     val program = Parser.parse("{ def f(x) = x; f(1); f(2) }")
-    val cfg = Ast2Cfg(program)
+    val cfg = Cfg(program)
     val graph = cfg.main
     val calls = graph.nodes.collect { case call: CallNode => call }
 

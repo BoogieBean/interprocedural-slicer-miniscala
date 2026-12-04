@@ -2,27 +2,20 @@ package miniscala
 
 import miniscala.Ast.*
 
-import java.util
-import scala.collection.mutable
-
 /**
   * Intermediate representation of MiniScala programs.
-  *
-  * The IR is a tuple of the Steps of the main program, and a list of function bodies.
-  * Each function becomes a flat list of Steps.
-  * Each declaration gets a unique variable, so that scoping is preserved.
-  * See Ast2Cfg.scala for the control-flow graphs built from this representation.
+  * See Cfg.scala for the control-flow graphs built from this representation.
   */
 object Ir {
 
   /**
    * Steps of the MiniScala program. Simple lines/statements such as (val x = 0) is a single step,
-   * as well as function calls, "return" statements in functions, and branches (if, while, do-while, match).
+   * a function call is a step, a "return" statement in a function is a step,
+   * and branches (if, while, do-while, match) are a step (with a list of steps for their branches).
    */
   sealed trait Step
 
-  // valueOf marks steps that only compute/carry a source value. Source writes
-  // have no such marker and remain relevant independently of their Unit result.
+  // valueOf marks steps that only compute/carry a source value.
   case class Simple(code: DeclOrExp,
                      origin: AstNode,
                      valueOf: Option[Exp] = None) extends Step
@@ -65,9 +58,10 @@ object Ir {
                          code: Exp,
                          origin: Exp
                        )
+
   /**
-   * Flattens the program into statements/steps in evaluation order.
-   * A block's final expression is substituted into the enclosing expression. (i.e., blocks are normalized)
+   * Flattens the program into statements/Steps in evaluation order.
+   * A block's final expression is substituted into the enclosing expression. (blocks are normalized)
    * The result is a CFG statement sequence, not a parser-valid block: vals and
    * vars may be interleaved. Names are made unique when scopes would collide.
    */
@@ -77,14 +71,6 @@ object Ir {
     val functionBodies =
       scala.collection.mutable.ListBuffer.empty[FunctionBody]
 
-    /*
-    ValDecl("x", None, VarExp("y"))
-    |- "x"          -> Set("x")
-    |- None         -> Set()
-    |- VarExp("y")
-        |- "y"      -> Set("y")
-    */
-
     // Reserve source names so generated names cannot capture another identifier.
     def identifiers(value: Any): Set[String] = value match {
       case s: String => Set(s)
@@ -93,11 +79,10 @@ object Ir {
     }
 
     val reserved = identifiers(program)
-
     var used = Vars.freeVars(program)
     var nextName = 0
 
-    def fresh(base: String): String = { // for creating temp variables
+    def fresh(base: String): String = { // for creating temp variables, and handling scoping
       var name = ""
       while (name.isEmpty || reserved.contains(name) || used.contains(name)) {
         nextName += 1
@@ -116,7 +101,8 @@ object Ir {
       }
     }
 
-    // Used when making new ast nodes for temp operations or normalized operations
+    // Used when making new ast nodes for temp operations or normalized operations,
+    // copying the position from the original AST node they were created from
     def at[T <: AstNode](node: T, original: AstNode): T =
       node.setPos(original.pos)
 
@@ -147,7 +133,7 @@ object Ir {
         argsWrites ++ resultWrites
     }
 
-    // Variables assigned while evaluating this AST expression.
+    // Variables assigned/written to while evaluating this AST expression.
     // Declaring a fresh local variable does not overwrite an existing binding,
     // but evaluating its initializer can have side effects.
     def writesAst(node: DeclOrExp): Set[Ast.Id] = node match {
@@ -159,7 +145,8 @@ object Ir {
       case _ => Set.empty[Ast.Id]
     }
 
-    def isLoopResult(value: NormalizedValue): Boolean =
+    // Check if the value of an expression is unit
+    def isUnitResult(value: NormalizedValue): Boolean =
       (value.code, value.origin) match {
         case (Ast.TupleExp(Nil), _: Ast.WhileExp) => true
         case (Ast.TupleExp(Nil), _: Ast.DoWhileExp) => true
@@ -167,8 +154,10 @@ object Ir {
         case _ => false
       }
 
+    // If the value of an expression is unit, then discard this value (do not make a Step out of it),
+    // it does not need to be represented in the CFG
     def discardedValueSteps(value: Option[NormalizedValue]): List[Step] =
-      value.filterNot(isLoopResult).toList.map { v =>
+      value.filterNot(isUnitResult).toList.map { v =>
         Simple(v.code, v.origin, Some(v.origin))
       }
 
@@ -180,7 +169,8 @@ object Ir {
         val value = at(Ast.VarExp(env.getOrElse(x, x)), exp)
         (Nil, Some(NormalizedValue(value, exp)))
       case Ast.TupleExp(Nil) =>
-        (Nil, Some(NormalizedValue(exp, exp))) // Unit, also the result of an empty block.
+        // Unit, also the result of an empty block.
+        (Nil, Some(NormalizedValue(exp, exp))) 
       case Ast.UnOpExp(op, arg) =>
         val (before, argVal) = expression(arg, env, funEnv)
         val value = at(Ast.UnOpExp(op, argVal.get.code), exp)
@@ -311,7 +301,7 @@ object Ir {
 
         // For each variable declaration, update environment,
         // and remove the declared variables from the function environment (names become overwritten).
-        // See 'test_function_env.s' for an example.
+        // See 'test_function_env.s' for an example of this.
         for (decl <- vals ++ vars) {
           val (statements, updatedEnv) = declaration(decl, localEnv, localFunEnv)
           before ++= statements
@@ -452,6 +442,7 @@ object Ir {
       case _ => throw IrError(s"Unsupported feature: $exp", exp)
     }
 
+    // Note: def decls aren't handled here
     def declaration(decl: Ast.Decl, env: Env, funEnv: FunEnv): (List[Step], Env) = {
       val (name, opttype, rhs) = decl match {
         case Ast.ValDecl(x, t, e) => (x, t, e)

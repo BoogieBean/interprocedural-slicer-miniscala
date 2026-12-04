@@ -1,6 +1,6 @@
 package miniscala
 
-import miniscala.Ast2Cfg.Node
+import miniscala.Cfg.Node
 import miniscala.Pdg.*
 
 import java.io.{File, PrintWriter}
@@ -39,9 +39,9 @@ object Pdg2Dot {
         |>];""".stripMargin)
       pw.println(" node [shape=box,style=rounded,fontname=\"monospace\"];")
       for (n <- pdg.nodes) {
-        val text = Unparser.unparse(n.astNode) //n.index.toString + ": " + Unparser.unparse(n.astNode)
+        val text = Unparser.unparse(n.astNode)
         val pos = n.astNode.pos
-        val tooltip = s"statement ${n.index} (line ${pos.line}, column ${pos.column})"
+        val tooltip = s"statement (line ${pos.line}, column ${pos.column})"
         pw.println(s""" ${ids.get(n)} [label="${label(text)}",tooltip="${label(tooltip)}"];""")
       }
       for (edge <- pdg.edges) {

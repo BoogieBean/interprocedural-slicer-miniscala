@@ -1,6 +1,6 @@
 package miniscala
 
-import miniscala.Ast2Cfg.*
+import miniscala.Cfg.*
 
 import java.io.{File, PrintWriter}
 import java.util
@@ -8,7 +8,7 @@ import java.util
 /**
  * Output of source-level control-flow graphs in Graphviz dot format.
  */
-object AstCfg2Dot {
+object Cfg2Dot {
 
   def convert(cfg: Graph, filename: String): Unit =
     convert(List("CFG" -> cfg), Set.empty[(Node, Node)], Set.empty[(Node, Node)], filename)
@@ -29,7 +29,7 @@ object AstCfg2Dot {
                       callEdges: Set[(Node, Node)],
                       afterCallEdges: Set[(Node, Node)],
                       filename: String): Unit = {
-    // Node indexes restart in each graph, so assign IDs across all graphs.
+    // Assign DOT IDs by object identity across all graphs.
     val ids = util.IdentityHashMap[Node, String]()
     for ((_, cfg) <- graphs; n <- cfg.nodes)
       ids.put(n, s"n${ids.size() + 1}")

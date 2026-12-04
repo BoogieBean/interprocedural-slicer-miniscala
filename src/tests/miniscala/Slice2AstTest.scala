@@ -10,7 +10,7 @@ import scala.runtime.stdLibPatches.Predef.assert
 class Slice2AstTest extends AnyFunSuite {
   private def assertExecutableSlice(program: Exp, expected: Exp): Unit = {
     // Slice the complete program backwards from the main expression's final result.
-    val cfg = Ast2Cfg(program)
+    val cfg = Cfg(program)
     val sdg = Sdg(cfg)
     val selectedNodes = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
     val actual = Slice2Ast(selectedNodes, sdg, program)

@@ -1,6 +1,6 @@
 package miniscala
 
-import miniscala.Ast2Cfg.Node
+import miniscala.Cfg.Node
 import miniscala.Ast.{AstNode, DeclOrExp, Exp, TupleExp}
 import miniscala.Sdg.Sdg
 
@@ -8,13 +8,12 @@ import java.util
 import scala.collection.mutable
 
 /**
- * Reconstruct an executable program from an original program AST and a slice.
+ * Reconstruct an executable program (in the AST representation) from an original program AST and a slice.
  */
 object Slice2Ast {
-  case class Relevance(
-                        nodes: util.Set[AstNode],
-                        valueNeeded: util.Set[AstNode]
-                      )
+  // Used to mark relevant AST nodes (to keep in the executable slice) and relevant values
+  case class Relevance(nodes: util.Set[AstNode], valueNeeded: util.Set[AstNode])
+
   /**
    * Map from an AstNode to its "parent"/enclosing expression. 
    * @param program The full program AST
@@ -50,7 +49,7 @@ object Slice2Ast {
           throw MiniScalaError("Unsupported AST node in parent traversal", node.pos)
       }
 
-      // Update the parent-map
+      // Update the parent map
       children.foreach { child =>
         parents.put(child, node)
         build(child)
@@ -62,10 +61,13 @@ object Slice2Ast {
   }
 
   /**
-   * Given a program slice and the original program, start from the 'origin' ast nodes in the slice,
-   * and derive a set of AstNodes within the original program that would correspond to an *executable* slice.
+   * Given a program slice and the original program, start from the 'origin' AST nodes in the slice.
+   * Then derive a set of AstNodes within the original program that would correspond to an *executable* slice, using
+   * the rules implemented for each type of AstNode.
    * Thus, this function starts from the origin nodes and keeps the dependent Ast nodes, such that the result set of
    * nodes correspond to an executable subset of the original program.
+   * This is implemented as a worklist algorithm, enqueuing each relevant node, then handling them one by one until the
+   * queue becomes empty.
    * @param slice Set of Cfg nodes included in the program slice.
    * @param program The full original program.
    * @param parentMap Map that maps AstNodes to their parent node in the program.
@@ -113,32 +115,25 @@ object Slice2Ast {
 
     // Make an Identity-based Set, so that two different objects
     // such as VarExp("x") and VarExp("x") are not treated as being the same.
-    val resultNodes = util.Collections.newSetFromMap(
+    val expandedSlice = util.Collections.newSetFromMap(
       new util.IdentityHashMap[AstNode, java.lang.Boolean]()
     )
 
-
     while (relevantNodes.nonEmpty) {
       val curr = relevantNodes.dequeue()
-
-      // Always include parent in relevant nodes
-
-      // If a node doesn't have a parent, just include it in the relevant nodes.
-
-      // Also need to include further dependencies later on
       curr match {
         case literal: Ast.Literal =>
-          if (resultNodes.add(literal)) enqueueParent(curr)
+          if (expandedSlice.add(literal)) enqueueParent(curr)
         case Ast.TupleExp(Nil) =>
-          if (resultNodes.add(curr)) enqueueParent(curr)
+          if (expandedSlice.add(curr)) enqueueParent(curr)
         case Ast.VarExp (x) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             val declNode = declarations(curr).node
             relevantNodes.enqueue(declNode)
           }
         case Ast.UnOpExp (op, exp) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             // A retained operator still executes even if its result is discarded.
             // Its normalized step supplies the dependencies of its operands.
             valueNeeded.add(curr)
@@ -146,7 +141,7 @@ object Slice2Ast {
             enqueueExpValue(exp)
           }
         case Ast.BinOpExp (leftexp, op, rightexp) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             valueNeeded.add(curr)
             enqueueParent(curr)
             enqueueExpValue(leftexp)
@@ -154,18 +149,18 @@ object Slice2Ast {
           }
         // TODO: If the variable x is irrelevant in the slice, then don't call enqueueExpValue(exp). Same for decls.
         case Ast.AssignmentExp (x, exp) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             val declNode = declarations(curr).node
             relevantNodes.enqueue(declNode)
             enqueueExpValue(exp)
           }
         case Ast.BlockExp (vals, vars, _, _, exps) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
           }
         case Ast.CallExp(funexp, args) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
 
             val defNode = declarations(funexp).node
@@ -179,39 +174,39 @@ object Slice2Ast {
             )
           }
         case Ast.ValDecl(x, _, exp) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             enqueueExpValue(exp)
           }
         case Ast.VarDecl(x, _, exp) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             enqueueExpValue(exp)
           }
         case Ast.DefDecl(fun, params, optrestype, body) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             enqueueExpValue(body) // TODO: only keep function result if it's needed in program slice
           }
         case _: Ast.FunParam =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
           }
         case Ast.IfThenElseExp(condexp, thenexp, elseexp) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             relevantNodes.enqueue(condexp)
             enqueueExpValue(condexp)
           }
         case Ast.WhileExp(cond, body) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             relevantNodes.enqueue(cond)
             enqueueExpValue(cond)
             relevantNodes.enqueue(body)
           }
         case Ast.DoWhileExp(body, cond) =>
-          if (resultNodes.add(curr)) {
+          if (expandedSlice.add(curr)) {
             enqueueParent(curr)
             relevantNodes.enqueue(cond)
             enqueueExpValue(cond)
@@ -222,10 +217,12 @@ object Slice2Ast {
       }
     }
 
-    Relevance(resultNodes, valueNeeded)
+    Relevance(expandedSlice, valueNeeded)
   }
 
-  /** Keep effects of an unused branch, giving both arms the same Unit type. */
+  /**
+   * Keep effects of an unused branch, giving both arms the same Unit type.
+   */
   private def discardResult(exp: Exp): Exp = {
     def returnsUnit(e: Exp): Boolean = e match {
       case Ast.TupleExp(Nil) | _: Ast.AssignmentExp => true
@@ -235,6 +232,7 @@ object Slice2Ast {
       case _ => false
     }
 
+    // TODO: this also adds unit to the branch that is not removed. is correct to do ?
     if (returnsUnit(exp)) exp
     else {
       val unit = Ast.TupleExp(Nil).setPos(exp.pos)
@@ -249,7 +247,7 @@ object Slice2Ast {
 
   /**
    * Given a set of relevant AstNodes from a program, then this function filters the program and
-   * returns a new program that only includes the relevant nodes.
+   * returns a new program that only includes the relevant nodes (and relevant values).
    * @param program The full program.
    * @param relevance A subset of AstNodes from the original program. This subset must result in a valid program.
    * @return A filtered version/subset of the original program.
@@ -391,7 +389,7 @@ object Slice2Ast {
     val parents = parentMap(program)
     var relevantAst = findRelevantNodes(program, cfgSlice, parents)
 
-    // Update relevant nodes using findRelevantNodes and SDG dependencies until a fixpoint is reached.
+    // Expand relevant nodes using findRelevantNodes and SDG dependencies until a fixed point is reached.
     var changed = true
     while (changed) {
       val newCriteria = sdg.nodes.filter { node =>

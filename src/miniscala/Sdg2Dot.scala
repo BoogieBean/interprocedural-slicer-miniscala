@@ -1,6 +1,6 @@
 package miniscala
 
-import miniscala.Ast2Cfg.{AfterCallNode, CallNode, Node, ReturnNode}
+import miniscala.Cfg.{AfterCallNode, CallNode, Node, ReturnNode}
 import miniscala.Pdg.{ControlflowEdge, DataflowEdge, DeclarationEdge, Edge}
 import miniscala.Sdg.{CallEdge, InNode, ReturnEdge, Sdg, StartNode, SummaryEdge}
 
@@ -13,7 +13,7 @@ import java.util
 object Sdg2Dot {
 
   def convert(sdg: Sdg, filename: String): Unit = {
-    // Indices can repeat across functions and synthetic nodes, so use object identity.
+    // Assign DOT IDs by object identity, including synthetic nodes.
     val ids = util.IdentityHashMap[Node, String]()
     val nodes = sdg.nodes.filter { n =>
       if (ids.containsKey(n)) false
@@ -47,12 +47,12 @@ object Sdg2Dot {
         |>];""".stripMargin)
       pw.println(" node [shape=box,style=rounded,fontname=\"monospace\"];")
       for (n <- nodes) {
-        val text = s"${n.index}: ${nodeText(n)}"
+        val text = nodeText(n)
         val tooltip = n match {
-          case _: StartNode /*| _: OutNode*/ => s"${n.getClass.getSimpleName}, index ${n.index}"
+          case _: StartNode /*| _: OutNode*/ => n.getClass.getSimpleName
           case _ =>
             val pos = n.astNode.pos
-            s"${n.getClass.getSimpleName}, index ${n.index} (line ${pos.line}, column ${pos.column})"
+            s"${n.getClass.getSimpleName} (line ${pos.line}, column ${pos.column})"
         }
         pw.println(s""" ${ids.get(n)} [label="${label(text)}",tooltip="${label(tooltip)}"];""")
       }

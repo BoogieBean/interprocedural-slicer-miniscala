@@ -1,7 +1,7 @@
 package miniscala
 
 import miniscala.Ast.{Exp, Id}
-import miniscala.Ast2Cfg.{AfterCallNode, CallNode, Graph, Node}
+import miniscala.Cfg.{AfterCallNode, CallNode, Graph, Node}
 import miniscala.Vars.{declaredVars, freeVars}
 
 /**
@@ -10,7 +10,7 @@ import miniscala.Vars.{declaredVars, freeVars}
 object Pdg {
 
   /**
-   * An edge between to nodes in the PDG.
+   * A dependency edge between two nodes in the PDG.
    */
   abstract class Edge {
     def from: Node
@@ -19,27 +19,27 @@ object Pdg {
 
   /**
    * An edge representing a dataflow dependence from the 'from' node to the 'to' node
-   * @param from from node
-   * @param to to node
    */
   class DataflowEdge(val from: Node, val to: Node) extends Edge
 
   /**
    * An edge representing a controlflow dependence from the 'from' node to the 'to' node
-   *
-   * @param from from node
-   * @param to   to node
    */
   class ControlflowEdge(val from: Node, val to: Node) extends Edge
 
   /**
    * An edge representing a declaration dependence from the 'from' node to the 'to' node
-   *
-   * @param from from node
-   * @param to   to node
    */
   class DeclarationEdge(val from: Node, val to: Node) extends Edge
 
+  /**
+   * The full PDG of a MiniScala program
+   * @param nodes List of all nodes
+   * @param edges List of all edges
+   * @param succ Maps a node to all the edges where it is the 'from' node
+   * @param pred Maps a node to all the edges where it is the 'to' node
+   * @param program The AST of the original program
+   */
   class Pdg(val nodes: List[Node], val edges: List[Edge], val succ: Map[Node, Set[Edge]], val pred: Map[Node, Set[Edge]], val program: Exp) {
     /**
      * Where execution begins. It can have predecessors, since a loop jumps back to it.
@@ -86,8 +86,13 @@ object Pdg {
         case _ => Set.empty[Id]
       }
     }
-    
 
+  /**
+   * Creates a set of all nodes that are declaration dependent on 'u'
+   * @param u Declaration node
+   * @param nodes All nodes in the graph
+   * @return Set of nodes that are declaration dependent on 'u'
+   */
   def declarationTo(u: Node, nodes: List[Node]): Set[Node] =
     u.astNode match {
       case Ast.VarDecl(id, _, _) =>
@@ -110,7 +115,6 @@ object Pdg {
    * @param visited keep track of already visited nodes in the CFG
    * @return set of all nodes that are dataflow dependent on u
    */
-
   def dataflowTo(u: Node,
                  defs: Set[Id],
                  succ: Map[Node, Set[Node]],
@@ -123,17 +127,18 @@ object Pdg {
 
     for (v <- succ(u)) {
       val remainingDefs = defs -- defines(v)
+      val dependent = (defs & references(v)).nonEmpty // def(u) \cap ref(v) != Ø, dataflow dependence from u to v
 
-      if ((defs & references(v)).nonEmpty) { // def(u) \cap ref(v) != Ø, add dataflow dependence from u to v
+      if (dependent) {
         d = d + v
-        if (remainingDefs.nonEmpty) { // def(w) != def(u), keep on exploring path
-          d = d ++ dataflowTo(
-            v, remainingDefs, succ, acc + v, visited + u
-          )
-        }
-      } else if (remainingDefs.nonEmpty) { //def(w) != def(u), keep on exploring path
+      }
+
+      // def(w) != def(u), keep on exploring path
+      if (remainingDefs.nonEmpty) {
+        val nextAcc = if (dependent) acc + v else acc
+
         d = d ++ dataflowTo(
-          v, remainingDefs, succ, acc, visited + u
+          v, remainingDefs, succ, nextAcc, visited + u
         )
       }
     }
@@ -142,7 +147,7 @@ object Pdg {
   }
 
   /**
-   * Computes every postdominator set by iteration until no set changes (fixpoint computation).
+   * Computes every postdominator set by iteration until no set changes (fixed point computation).
    * PD(u) = {u} ∪ (intersection of PD(v) for every successor v).
    * Assumes a single exit reachable from every node in the CFG.
    * @return A map from each node u to PD(u), including u itself.

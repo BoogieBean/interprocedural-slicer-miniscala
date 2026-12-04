@@ -3,30 +3,45 @@ package miniscala
 import miniscala.Ast.{AstNode, Exp}
 import miniscala.Ir.{Simple, Branch, Call, Return}
 
-object Ast2Cfg {
+/**
+ * Control-flow graph of MiniScala programs, using the intermediate representation given by Ir.scala
+ * Use Cfg2Dot.scala to visualize a control-flow graph
+ */
+object Cfg {
+
+  /**
+   * Abstract definition of a node in the CFG.
+   */
   abstract class Node {
+    /**
+     * The ast node that this cfg node contains
+     */
     def astNode: AstNode
-    
+
+    /**
+     * The ast node (from the original program) that this cfg node was created from
+     */
     def origin: AstNode
 
-    /** A value-only step; keeping its source container alone does not require it. */
+    /**
+     * The expression that this node is the value of.
+     * A value-only step; keeping its source container alone does not require it.
+     */
     def valueOf: Option[Exp] = None
 
-    def index: Int
   }
 
-  class StatementNode(val astNode: AstNode, val origin: AstNode, val index: Int,
+  class StatementNode(val astNode: AstNode, val origin: AstNode,
                       override val valueOf: Option[Exp] = None) extends Node {
-    override def toString: String = s"statement $index"
+    override def toString: String = "statement"
   }
 
   // The local edge to `after` summarizes execution of the callee.
-  // The function identity refers to its separate graph in Cfgs.functions.
+  // The function identity maps to its separate graph in Cfgs.functions.
   class CallNode(val function: Ir.FunctionId,
                  val arguments: List[Exp],
                  val result: Ast.VarExp,
-                 val origin: AstNode, 
-                 val index: Int) extends Node {
+                 val origin: AstNode) extends Node {
     val astNode: Ast.CallExp = {
       val callee = Ast.VarExp(function.name).setPos(result.pos)
       Ast.CallExp(callee, arguments).setPos(result.pos)
@@ -34,12 +49,11 @@ object Ast2Cfg {
 
     val after: AfterCallNode = new AfterCallNode(this)
     
-    override def toString: String = s"call $index"
+    override def toString: String = "call"
 
   }
 
   class AfterCallNode(val call: CallNode) extends Node {
-
     // The call expression supplies source metadata; this node binds its result.
     def astNode: Ast.CallExp = call.astNode
     
@@ -47,16 +61,14 @@ object Ast2Cfg {
 
     def result: Ast.VarExp = call.result
 
-    def index: Int = call.index + 1
-
-    override def toString: String = s"after call $index"
+    override def toString: String = "after call"
   }
 
-  class ReturnNode(val value: Exp, val origin: AstNode, val index: Int,
+  class ReturnNode(val value: Exp, val origin: AstNode,
                    override val valueOf: Option[Exp] = None) extends Node {
     def astNode: Exp = value
 
-    override def toString: String = s"return $index"
+    override def toString: String = "return"
   }
 
   /**
@@ -79,6 +91,7 @@ object Ast2Cfg {
    * @param functions A map from function IDs to the intraprocedural graph of their body.
    * @param callEdges A set of all the call edges in the interprocedural CFG.
    * @param afterCallEdges A set of all the after-call edges in the interprocedural CFG.
+   * @param program The AST representation of the original MiniScala program
    */
    class Cfgs(
                val main: Graph,
@@ -89,6 +102,12 @@ object Ast2Cfg {
                val program: Exp
              )
 
+  /**
+   * Creates the intraprocedural graph for a function body or the main program expression.
+   * @param program The function body or main program
+   * @param steps The steps of the program, given by the IR
+   * @return An intraprocedural Graph
+   */
   def makeGraph(program: Exp, steps: List[Ir.Step]): Graph = {
     //Used for creating successor/predecessor maps
     def group(edges: List[(Node, Node)]): Map[Node, Set[Node]] =
@@ -98,10 +117,10 @@ object Ast2Cfg {
 
     var nodes = List.empty[Node]
     var edges = List.empty[(Node, Node)]
-    var branchTargets = Map.empty[Node, (Node, Node)]
+    var branchTargets = Map.empty[Node, (Node, Node)] // map from condition to the true and false branch
 
     def newNode(ast: AstNode, origin: AstNode, valueOf: Option[Exp] = None): Node = {
-      val n = new StatementNode(ast, origin, nodes.size, valueOf)
+      val n = new StatementNode(ast, origin, valueOf)
       nodes = n :: nodes
       n
     }
@@ -110,7 +129,7 @@ object Ast2Cfg {
       edges = (from, to) :: edges
     }
 
-    // Build these steps so execution continues at `next`.
+    // Build cfg for these steps so execution continues at 'next'.
     // Return the first node to execute.
     def build(steps: List[Ir.Step], next: Node): Node =
       steps match {
@@ -155,7 +174,7 @@ object Ast2Cfg {
               if (doBranch) thenEntry else condNode
 
             case Call(function, arguments, result: Ast.VarExp, origin) =>
-              val call = new CallNode(function, arguments, result, origin, nodes.size)
+              val call = new CallNode(function, arguments, result, origin)
               nodes = call :: call.after :: nodes
               addEdge(call, call.after)
               addEdge(call.after, continuation)
@@ -177,7 +196,7 @@ object Ast2Cfg {
         newNode(result, origin, valueOf)
 
       case Some(Return(value, origin, valueOf)) =>
-        val resNode = new ReturnNode(value, origin, nodes.size, valueOf)
+        val resNode = new ReturnNode(value, origin, valueOf)
         nodes = resNode :: nodes
         resNode
 

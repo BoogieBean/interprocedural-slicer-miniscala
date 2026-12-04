@@ -1,7 +1,7 @@
 package miniscala
 
 import miniscala.Ast.{AssignmentExp, AstNode, Exp, VarExp}
-import miniscala.Ast2Cfg.{AfterCallNode, CallNode, Cfgs, Node}
+import miniscala.Cfg.{AfterCallNode, CallNode, Cfgs, Node}
 import miniscala.Pdg.{ControlflowEdge, DataflowEdge, DeclarationEdge, Edge, Pdg}
 
 import scala.collection.mutable
@@ -17,9 +17,9 @@ object Sdg {
 
   case class SummaryEdge(from: Node, to: Node) extends Edge
 
-  class StartNode(val index: Int, val astNode: AstNode, val origin: AstNode) extends Node
+  class StartNode(val astNode: AstNode, val origin: AstNode) extends Node
 
-  class InNode(val astNode: AstNode, val origin: AstNode, val index: Int) extends Node {
+  class InNode(val astNode: AstNode, val origin: AstNode) extends Node {
     def getInName: Ast.Id = {
       astNode match {
         case AssignmentExp(x, exp) => exp match {
@@ -31,13 +31,15 @@ object Sdg {
     }
   }
 
-  /* not used for now
-  class OutNode(val index: Int) extends Node {
-    def astNode: AstNode = {
-      Ast.getDummy
-    }
-  }*/
-
+  /**
+   * The full SDG of a MiniScala program
+   * @param nodes A list of all nodes
+   * @param mainPdg the PDG of the main expression
+   * @param pdgs A map from function id to its body's PDG
+   * @param succ A map from a node to all edges where it is the 'from' node
+   * @param pred A map from a node to all edges where it is the 'from' node
+   * @param program The full AST of the original program
+   */
   class Sdg(
              val nodes: List[Node],
              val mainPdg: Pdg,
@@ -50,15 +52,19 @@ object Sdg {
   var used = Set.empty[Ast.Id]
   var nextName = 0
 
-  private def fresh_in(base: String): String = { // for creating temp variables
-    var name = ""
-    if (name.isEmpty || used.contains(name)) {
-      name = base + "_in"
+  // for creating variable names for in nodes
+  private def fresh_in(base: String): String = {
+    var name = base + "_in"
+    var uniqueName = name
+    while (used.contains(uniqueName)) {
+      uniqueName = name + nextName
+      nextName += 1
     }
-    used += name
-    name
+    used += uniqueName
+    uniqueName
   }
 
+  // BFS algorithm that checks if there exists a path from 'source' to 'target', and returns true if there does
   def bfs(source: Node, target: Node, succ: Map[Node, Set[Edge]]) : Boolean = {
     var visited = Set.empty[Node]
     val queue = mutable.Queue.empty[Node]
@@ -82,7 +88,6 @@ object Sdg {
     b
   }
 
-  // TODO: fix node indices or just delete them
   // TODO: add dataflow and declaration edges across the different PDGs (bcs side-effects are allowed)
   def apply(cfg: Cfgs): Sdg = {
     val declarations = Declarations.analyze(cfg.program)
@@ -108,7 +113,7 @@ object Sdg {
     val funPdgs = funPdgMap.map((_, pdg) => pdg).toList
 
     // Control flow from main start node to its pdg nodes
-    val mainStartNode = StartNode(-1, Ast.getDummy, Ast.getDummy) //TODO: correct origin?
+    val mainStartNode = StartNode(Ast.getDummy, Ast.getDummy)
     mainPdg.nodes.foreach(n => addEdge(ControlflowEdge(mainStartNode, n)))
 
     // Create parameter in-nodes and function start-nodes for all functions
@@ -123,11 +128,11 @@ object Sdg {
       params.foreach(p => {
         val name = fresh_in(p)
         val assignment = Ast.AssignmentExp(p, VarExp(name))
-        val inNode = new InNode(assignment, cfg.funBodies(funId).origin, -1)
+        val inNode = new InNode(assignment, cfg.funBodies(funId).origin)
         inNodes = inNodes.updated(funId, inNodes(funId) ++ List(inNode))
       })
 
-      startNodeMap = startNodeMap.updated(funId, new StartNode(-1, cfg.funBodies(funId).origin, cfg.funBodies(funId).decl))
+      startNodeMap = startNodeMap.updated(funId, new StartNode(cfg.funBodies(funId).origin, cfg.funBodies(funId).decl))
     }
 
     // Add control flow edges from function start node to all the nodes in its body
@@ -153,7 +158,7 @@ object Sdg {
           for ((paramInNode, arg) <- functionInNodes.zip(call.arguments)) {
             // Add actual in nodes
             val assignment = AssignmentExp(paramInNode.getInName, arg)
-            val callInNode = InNode(assignment, call.origin, -1)
+            val callInNode = InNode(assignment, call.origin)
             val currInNodes = callInNodes.getOrElse(call, Set.empty)
             callInNodes = callInNodes.updated(call, currInNodes + callInNode)
 
@@ -228,7 +233,7 @@ object Sdg {
                 val isCallInNode = callInNodes(call).contains(actualIn)
                 if ((formalIn eq in) && isCallInNode) {
                   //find path from 'to' to out-node
-                  val dataEdges = dataflowMap(call.function)
+                  val dataEdges = dataflowMap.getOrElse(call.function, Set.empty)
                   var tempSucc = funPdgMap(call.function).succ
                   dataEdges.foreach(e =>
                     tempSucc = tempSucc.updated(e.from, tempSucc.getOrElse(e.from, Set.empty[Edge]) + e)

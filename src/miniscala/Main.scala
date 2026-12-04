@@ -43,12 +43,12 @@ object Main {
 
         if (Options.cfg) {
           val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".cfg.dot"
-          AstCfg2Dot.convert(Ast2Cfg(program), outfile)
+          Cfg2Dot.convert(Cfg(program), outfile)
           println(s"Control-flow graphs written to $outfile")
         }
 
         if (Options.pdg) {
-          val cfg = Ast2Cfg(program)
+          val cfg = Cfg(program)
           val pdg = Pdg(cfg.main)
           val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".pdg.dot"
           Pdg2Dot.convert(pdg, outfile)
@@ -56,7 +56,7 @@ object Main {
         }
 
         if (Options.pdgSlice) {
-          val cfg = Ast2Cfg(program)
+          val cfg = Cfg(program)
           val pdg = Pdg(cfg.main)
           val slice = Pdg.backwardSlice(pdg, pdg.exit)
 
@@ -69,14 +69,14 @@ object Main {
         }
 
         if (Options.sdg) {
-          val sdg = Sdg(Ast2Cfg(program))
+          val sdg = Sdg(Cfg(program))
           val outfile = (if (file.endsWith(".s")) file.substring(0, file.length - 2) else file) + ".sdg.dot"
           Sdg2Dot.convert(sdg, outfile)
           println(s"System dependence graph written to $outfile")
         }
 
         if (Options.sdgSlice) {
-          val sdg = Sdg(Ast2Cfg(program))
+          val sdg = Sdg(Cfg(program))
           val slice = Sdg.backwardsSlice(sdg, sdg.mainPdg.exit)
 
           slice.foreach { node =>
