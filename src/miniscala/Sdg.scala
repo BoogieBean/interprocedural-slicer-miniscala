@@ -232,7 +232,7 @@ object Sdg {
 
       // Data flow successors
       val returnEdges = cfg.afterCallEdges.filter((from, to) => from eq cfg.functions(funId).exit)
-      tempSucc = merge(main.succ, cfg.functions(funId).succ)
+      var tempSucc = merge(main.succ, cfg.functions(funId).succ)
       returnEdges.foreach((from, to) =>
         val currentSuccessors = tempSucc(from)
         tempSucc = tempSucc.updated(from, currentSuccessors + to))

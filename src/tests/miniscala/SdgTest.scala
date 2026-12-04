@@ -388,6 +388,133 @@ class SdgTest extends AnyFunSuite {
     assert(Set[Node](evenGraph.exit, oddGraph.exit, oddCall, evenCall).subsetOf(slice))
   }
 
+  test("tail-recursive summaries include the accumulator but exclude a forwarded unused parameter") {
+    val (cfg, sdg) = build("""
+      {
+        def accumulate(n: Int, total: Int, unused: Int): Int =
+          if (n <= 0) total else accumulate(n - 1, total + n, unused);
+        accumulate(4, 10, 99)
+      }
+    """)
+    val initial = calls(cfg.main).head
+    val function = cfg.functions(initial.function)
+    val recursive = calls(function).head
+
+    List(initial, recursive).foreach { call =>
+      // The result depends on the iteration count and accumulator, not the forwarded unused value.
+      assert(summaryInputs(sdg, call) == Set(
+        actualInput(sdg, call, 0), actualInput(sdg, call, 1)
+      ))
+    }
+    val slice = Sdg.backwardsSlice(sdg, cfg.main.exit)
+    // Both the initial invocation and recursive computation contribute to the final result.
+    assert(Set[Node](initial, recursive, function.exit).subsetOf(slice))
+    // No summary or parameter dependence should pull either unused actual-input node into the slice.
+    assert(List(initial, recursive).forall(call => !slice.contains(actualInput(sdg, call, 2))))
+  }
+
+  test("mutually recursive summaries propagate reordered values while excluding unused inputs") {
+    val (cfg, sdg) = build("""
+      {
+        def left(n: Int, first: Int, second: Int, unused: Int): Int =
+          if (n <= 0) first else right(n - 1, second, first, unused);
+        def right(n: Int, first: Int, second: Int, unused: Int): Int =
+          if (n <= 0) first else left(n - 1, first, second, unused);
+        left(3, 10, 20, 99)
+      }
+    """)
+    val initial = calls(cfg.main).head
+    val leftGraph = cfg.functions(initial.function)
+    val rightCall = calls(leftGraph).head
+    val rightGraph = cfg.functions(rightCall.function)
+    val leftCall = calls(rightGraph).head
+
+    // The second function calls the original function, completing the recursion cycle.
+    assert(leftCall.function eq initial.function)
+    List(initial, rightCall, leftCall).foreach { call =>
+      // Both values can become the returned first parameter after traversing the call cycle.
+      assert(summaryInputs(sdg, call) == (0 to 2).map(i => actualInput(sdg, call, i): Node).toSet)
+    }
+    val slice = Sdg.backwardsSlice(sdg, cfg.main.exit)
+    // The slice must retain both function bodies and the calls connecting them.
+    assert(Set[Node](leftGraph.exit, rightGraph.exit, rightCall, leftCall).subsetOf(slice))
+    // Forwarding the fourth parameter around the cycle must not make it result-relevant.
+    assert(List(initial, rightCall, leftCall).forall(call => !slice.contains(actualInput(sdg, call, 3))))
+  }
+
+  test("summaries propagate argument positions through three lexically nested functions") {
+    val (cfg, sdg) = build("""
+      {
+        def outer(a: Int, b: Int, unused: Int): Int = {
+          def middle(p: Int, q: Int): Int = {
+            def leaf(first: Int, selected: Int): Int = selected;
+            leaf(q, p)
+          };
+          middle(b, a)
+        };
+        outer(10, 20, 99)
+      }
+    """)
+    val outer = calls(cfg.main).head
+    val middle = calls(cfg.functions(outer.function)).head
+    val leaf = calls(cfg.functions(middle.function)).head
+
+    // leaf returns its second argument.
+    assert(summaryInputs(sdg, leaf) == Set(actualInput(sdg, leaf, 1)))
+    // middle passes its first parameter into leaf's second argument.
+    assert(summaryInputs(sdg, middle) == Set(actualInput(sdg, middle, 0)))
+    // outer passes b into middle's first argument; a and unused do not affect the result.
+    assert(summaryInputs(sdg, outer) == Set(actualInput(sdg, outer, 1)))
+    val slice = Sdg.backwardsSlice(sdg, cfg.main.exit)
+    // Backward slicing must enter all three relevant function bodies.
+    assert(List(outer, middle, leaf).forall(call =>
+      slice.contains(call) && slice.contains(cfg.functions(call.function).exit)))
+  }
+
+  test("nested call arguments keep shared helper summaries separate and preserve argument selection") {
+    val (cfg, sdg) = build("""
+      {
+        def identity(value: Int): Int = value;
+        def first(selected: Int, ignored: Int): Int = selected;
+        def outer(x: Int, y: Int): Int = first(identity(x), identity(y));
+        outer(10, 20)
+      }
+    """)
+    val outer = calls(cfg.main).head
+    val outerGraph = cfg.functions(outer.function)
+    val localCalls = calls(outerGraph)
+    val identities = localCalls.filter(_.function.name == "identity")
+    val first = localCalls.find(_.function.name == "first").get
+
+    // Both nested arguments invoke the same helper through separate call sites.
+    assert(identities.size == 2 && (identities.head.function eq identities.last.function))
+    val identityOutputs = identities.map(_.after: Node).toSet
+    val identitySummaries = edges(sdg).collect {
+      case Sdg.SummaryEdge(from, to) if identityOutputs.contains(to) => (from, to)
+    }
+    // Each helper summary connects its own actual input to its own output, with no cross-call edges.
+    assert(identitySummaries == identities.map(call =>
+      (actualInput(sdg, call, 0): Node, call.after: Node)).toSet)
+    // first's second argument is evaluated but does not influence its returned value.
+    assert(summaryInputs(sdg, first) == Set(actualInput(sdg, first, 0)))
+    // Only x reaches outer's result through identity and first.
+    assert(summaryInputs(sdg, outer) == Set(actualInput(sdg, outer, 0)))
+    val argumentDefinition = outerGraph.nodes.find(n =>
+      Pdg.defines(n).contains(first.arguments.head.asInstanceOf[VarExp].x)).get
+    // The first nested result supplies the temporary used by first's first argument.
+    assert(edges(sdg).exists {
+      case edge: Pdg.DataflowEdge =>
+        (edge.from eq identities.head.after) && (edge.to eq argumentDefinition)
+      case _ => false
+    })
+    // That temporary supplies the matching actual-input node used during summary propagation.
+    assert(edges(sdg).exists {
+      case edge: Pdg.DataflowEdge =>
+        (edge.from eq argumentDefinition) && (edge.to eq actualInput(sdg, first, 0))
+      case _ => false
+    })
+  }
+
   test("a function's write reaches a caller read even when the function result is discarded") {
     val (cfg, sdg) = build(
       "{ var x = 0; def store(value: Int): Unit = { x = value; () }; store(5); x }"
