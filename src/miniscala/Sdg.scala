@@ -230,6 +230,24 @@ object Sdg {
       val funPdg = funPdgMap(funId)
       addPdgFlow(main, mainPdg, cfg.functions(funId), funPdg)
 
+      // Data flow successors
+      val returnEdges = cfg.afterCallEdges.filter((from, to) => from eq cfg.functions(funId).exit)
+      tempSucc = merge(main.succ, cfg.functions(funId).succ)
+      returnEdges.foreach((from, to) =>
+        val currentSuccessors = tempSucc(from)
+        tempSucc = tempSucc.updated(from, currentSuccessors + to))
+      
+      for (n <- funPdg.nodes) {
+        val dataflowTo = Pdg.dataflowTo(n, Pdg.defines(n), tempSucc, Set.empty)
+        dataflowTo.foreach(u =>
+          val sameEdges = (mainPdg.edges ++ funPdg.edges).filter {
+            case d: DataflowEdge => (d.from eq n) && (d.to eq u)
+            case _ => false
+          }
+          if (sameEdges.isEmpty) addEdge(DataflowEdge(n, u))
+        )
+      }
+
       // Data flow from formal in-nodes to function body
       for (n <- inNodes(funId)) {
         val funCfg = cfg.functions(funId)
