@@ -87,8 +87,7 @@ object Sdg {
 
     b
   }
-
-  // TODO: add dataflow and declaration edges across the different PDGs (bcs side-effects are allowed)
+  
   def apply(cfg: Cfgs): Sdg = {
     val declarations = Declarations.analyze(cfg.program)
 
@@ -179,33 +178,57 @@ object Sdg {
       }
     }
 
+    /**
+     * Add declaration and dataflow edges from caller to callee, then dataflow
+     * edges from callee back to caller. Each traversal uses its own CFG connections.
+     */
+    def addPdgFlow(callerCfg: Cfg.Graph, callerPdg: Pdg,
+                   calleeCfg: Cfg.Graph, calleePdg: Pdg): Unit = {
+      val callerNodes = callerPdg.nodes.toSet
+      val localSucc = merge(callerCfg.succ, calleeCfg.succ)
+        .withDefaultValue(Set.empty[Node])
+
+      def withConnections(connections: Set[(Node, Node)]): Map[Node, Set[Node]] =
+        connections.foldLeft(localSucc) { case (acc, (from, to)) =>
+          acc.updated(from, acc.getOrElse(from, Set.empty[Node]) + to)
+        }
+
+      // Include existing SDG edges too, since the same pair can be visited again.
+      val existingEdges = callerPdg.edges ++ calleePdg.edges ++ edges
+      val dataPairs = mutable.Set.from(existingEdges.collect {
+        case edge: DataflowEdge => (edge.from, edge.to)
+      })
+      val declarationPairs = mutable.Set.from(existingEdges.collect {
+        case edge: DeclarationEdge => (edge.from, edge.to)
+      })
+
+      def addDataflow(source: Pdg, flowSucc: Map[Node, Set[Node]]): Unit = {
+        for (n <- source.nodes;
+             u <- Pdg.dataflowTo(n, Pdg.defines(n), flowSucc, Set.empty)) {
+          if (dataPairs.add((n, u))) addEdge(DataflowEdge(n, u))
+        }
+      }
+
+      for (n <- callerPdg.nodes; u <- Pdg.declarationTo(n, calleePdg.nodes)) {
+        if (declarationPairs.add((n, u))) addEdge(DeclarationEdge(n, u))
+      }
+
+      val callConnections = cfg.callEdges.filter { (from, to) =>
+        callerNodes.contains(from) && (to eq calleeCfg.entry)
+      }
+      addDataflow(callerPdg, withConnections(callConnections))
+
+      val returnConnections = cfg.afterCallEdges.filter { (from, to) =>
+        (from eq calleeCfg.exit) && callerNodes.contains(to)
+      }
+      addDataflow(calleePdg, withConnections(returnConnections))
+    }
+
     var dataflowMap = Map.empty[Ir.FunctionId, Set[Edge]]
     // Add dataflow and declaration edges across function PDGs
     for (funId <- funPdgMap.keys) {
-      // Data flow successors
-      val callEdges = cfg.callEdges.filter((from, to) => to eq cfg.functions(funId).entry)
-      var tempSucc = merge(main.succ, cfg.functions(funId).succ)
-      callEdges.foreach((from, to) =>
-        val currentSuccessors = tempSucc(from)
-        tempSucc = tempSucc.updated(from, currentSuccessors + to))
-
       val funPdg = funPdgMap(funId)
-
-      for (n <- mainPdg.nodes) {
-        // Decl flow
-        val declTo = Pdg.declarationTo(n, funPdg.nodes)
-        declTo.foreach(u => addEdge(DeclarationEdge(n, u)))
-
-        // Data flow from main
-        val dataflowTo = Pdg.dataflowTo(n, Pdg.defines(n), tempSucc, Set.empty)
-        dataflowTo.foreach(u =>
-          val sameEdges = (mainPdg.edges ++ funPdg.edges).filter {
-            case d: DataflowEdge => (d.from eq n) && (d.to eq u)
-            case _ => false
-          }
-          if (sameEdges.isEmpty) addEdge(DataflowEdge(n, u))
-        )
-      }
+      addPdgFlow(main, mainPdg, cfg.functions(funId), funPdg)
 
       // Data flow from formal in-nodes to function body
       for (n <- inNodes(funId)) {
@@ -220,31 +243,104 @@ object Sdg {
           dataflowMap = dataflowMap.updated(funId, currEdges + edge)
         )
       }
+
+      val calledFunctionIds = funPdg.nodes.collect { case call: CallNode => call.function }.toSet
+      for (calledFunctionId <- calledFunctionIds) {
+        addPdgFlow(cfg.functions(funId), funPdg,
+          cfg.functions(calledFunctionId), funPdgMap(calledFunctionId))
+      }
+    }
+
+    // Connect each actual input to the definition of its argument temporary.
+    val pdgEdges: Set[Edge] =
+      (mainPdg.edges ++ funPdgs.flatMap(_.edges)).toSet
+
+    for {
+      (call, actualInputs) <- callInNodes
+      actual <- actualInputs
+      edge <- pdgEdges.collect {
+        case e: DataflowEdge if e.to eq call => e
+      }
+      if (Pdg.defines(edge.from) & Pdg.references(actual)).nonEmpty
+    } {
+      addEdge(DataflowEdge(edge.from, actual))
     }
 
     //Summary edges
-    for (n <- pdgNodes) {
-      n match {
-        case call : CallNode =>
-          // loop through in nodes
-          inNodes(call.function).foreach(in =>
-            edges.foreach {
-              case CallEdge(actualIn, formalIn) =>
-                val isCallInNode = callInNodes(call).contains(actualIn)
-                if ((formalIn eq in) && isCallInNode) {
-                  //find path from 'to' to out-node
-                  val dataEdges = dataflowMap.getOrElse(call.function, Set.empty)
-                  var tempSucc = funPdgMap(call.function).succ
-                  dataEdges.foreach(e =>
-                    tempSucc = tempSucc.updated(e.from, tempSucc.getOrElse(e.from, Set.empty[Edge]) + e)
-                  )
-                  val existsPath = bfs(formalIn, cfg.functions(call.function).exit, tempSucc)
-                  if (existsPath) addEdge(SummaryEdge(actualIn, call.after))
-                }
-              case _ =>
-            }
-          )
-        case _ =>
+    // Use local PDG edges and data edges.
+    // Exclude the synthetic call-to-after-call control edges.
+    val dataEdges: Set[Edge] = edges.collect {
+      case e: DataflowEdge => e: Edge
+    }
+    val baseEdges = pdgEdges ++ dataEdges
+
+    val calls = pdgNodes.collect { case c: CallNode => c }
+
+    // Associate each actual input with its formal input and call.
+    val inputTransfers = calls.flatMap { call =>
+      val actualInputs = callInNodes.getOrElse(call, Set.empty[Node])
+
+      edges.collect {
+        case CallEdge(actual, formal)
+          if actualInputs.contains(actual) &&
+            inNodes(call.function).contains(formal) =>
+          (call, actual, formal)
+      }
+    }
+
+    // Reuse the cross-function data edges created by addPdgFlow.
+    val capturedReads = for {
+      caller <- main :: cfg.functions.values.toList
+      call <- caller.nodes.collect { case c: CallNode => c }
+      calleeNodes = cfg.functions(call.function).nodes.toSet
+      edge <- dataEdges
+      if caller.nodes.contains(edge.from) &&
+        !calleeNodes.contains(edge.from) &&
+        calleeNodes.contains(edge.to)
+    } yield (call, edge)
+
+    // Local connections used only for summary computation.
+    var capturedResults = Set.empty[(Node, Node)]
+    var changed = true
+
+    while (changed) {
+      changed = false
+
+      val summaries: Set[Edge] = edges.collect {
+        case e: SummaryEdge => e: Edge
+      }
+
+      val captureEdges: Set[Edge] = capturedResults.map {
+        case (definition, after) =>
+          DataflowEdge(definition, after): Edge
+      }
+
+      val searchSucc =
+        (baseEdges ++ summaries ++ captureEdges).groupBy(_.from)
+
+      // A captured definition influences this call's result if its
+      // corresponding read can affect the function's return.
+      for ((call, edge) <- capturedReads) {
+        if (bfs(edge.to, cfg.functions(call.function).exit, searchSucc)) {
+          val pair = (edge.from, call.after: Node)
+
+          if (!capturedResults.contains(pair)) {
+            capturedResults += pair
+            changed = true
+          }
+        }
+      }
+
+      // Compute ordinary actual-input-to-after-call summary edges.
+      for ((call, actual, formal) <- inputTransfers) {
+        if (bfs(formal, cfg.functions(call.function).exit, searchSucc)) {
+          val summary = SummaryEdge(actual, call.after)
+
+          if (!edges.contains(summary)) {
+            addEdge(summary)
+            changed = true
+          }
+        }
       }
     }
 
